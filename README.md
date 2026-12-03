@@ -40,6 +40,20 @@ For a copy you can change: you need [Python 3.12](https://www.python.org/downloa
 2. Double-click **`setup.cmd`** in the `T-Notes` folder. It installs Qt for Python into `.venv`, builds a small
    `T-Notes.exe` starter, puts T-Notes on the desktop and in the Start menu, and starts it.
 
+## Updates
+
+T-Notes looks for a new version on GitHub when it starts, and every 6 hours after that. When there is one, a blue
+**Update** button shows up at the top of the window, and Windows shows a message.
+Click it, then **Install update**: T-Notes downloads the new `T-Notes.exe`, checks it, puts it in place of the old
+one and starts again. Your notes, codes and settings stay as they are.
+You can also look yourself: ⋯ menu → **Check for updates**.
+The check only asks GitHub which version is the newest: nothing about you or your notes is sent.
+
+A copy from GitHub (with Python) updates itself the same way, with `git pull`.
+
+T-Notes 1.0.0 doesn't have the button yet. To get 1.1.0 once by hand: quit T-Notes (⋯ menu → **Quit**), download
+the new `T-Notes.exe`, put it in place of the old one and start it.
+
 ## Your data
 
 Everything stays on this PC, in `%APPDATA%\T-Notes\t-notes.db`, with a copy each day in `backups\` (the last 14 days).
@@ -72,11 +86,15 @@ Checks:
 ```
 .venv\Scripts\python.exe tools\check_store.py
 .venv\Scripts\python.exe tools\check_app.py [--exe dist\T-Notes.exe]
+.venv\Scripts\python.exe tools\check_update.py
 ```
 
 - `check_store.py`: the data part (tasks, notes, codes, clipboard, PIN lock)
 - `check_app.py`: the real window with real keystrokes, in a test copy with its own data. With `--exe` it checks
   the built `T-Notes.exe` the same way.
+- `check_update.py`: the update button for real. A copy of the built `T-Notes.exe` updates itself from a little
+  server on this PC that plays GitHub (a damaged download is refused, a good one is swapped in), and a test clone
+  updates itself with `git pull`. Build `dist\T-Notes.exe` first.
 - `tnotes.py --screenshot DIR` with `T_NOTES_HOME` set: pictures of the window in every language, with sample data
 
 ## License

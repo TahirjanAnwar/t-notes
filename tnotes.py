@@ -24,8 +24,10 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import unicodedata
@@ -33,7 +35,7 @@ from pathlib import Path
 
 APP_NAME = "T-Notes"
 APP_ID = "TProduction.TNotes"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 IS_WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe (tnotes.spec), not the source copy
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -85,6 +87,7 @@ G = {"calendar": "", "note": "", "code": "", "clipboard": "", "searc
      "pin": "", "more": "", "add": "", "delete": "", "copy": "", "view": "",
      "lock": "", "unlock": "", "expand": "", "collapse": "", "left": "",
      "right": "", "close": "", "save": "", "check": ""}
+G["update"] = ""         # Sync: the blue button when a new version is ready
 LTR, RTL = Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft
 
 
@@ -187,6 +190,223 @@ def set_autostart(on: bool) -> None:
                 winreg.DeleteValue(key, APP_NAME)
             except FileNotFoundError:
                 pass
+
+
+# ---------------------------------------------------------------- updates from GitHub (the same way as Terjiman)
+
+REPO = "TahirjanAnwar/t-notes"
+RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
+RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+UPDATE_CHECK_HOURS = 6
+EXE_ASSET = "T-Notes.exe"                                  # what the built exe downloads from a release
+GIT_COPY = not FROZEN and (APP_DIR / ".git").exists()     # a copy from GitHub updates with git pull
+LAUNCHER_SOURCES = {"launcher/TNotesLauncher.cs", "assets/t-notes.ico"}
+CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / r"Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def run_quiet(args, timeout: int = 120, env=None) -> tuple[int, str, str]:
+    """Runs a program without flashing a console window. Returns (exit code, output, errors)."""
+    try:
+        done = subprocess.run([str(a) for a in args], cwd=str(APP_DIR), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout, env=env, creationflags=NO_WINDOW)
+        return done.returncode, (done.stdout or "").strip(), (done.stderr or "").strip()
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
+    except OSError as error:
+        return 127, "", str(error)
+
+
+def git(*args, timeout: int = 60) -> tuple[int, str, str]:
+    exe = shutil.which("git")
+    if not exe:
+        return 127, "", "git not found"
+    return run_quiet([exe, *args], timeout=timeout,
+                     env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never"))
+
+
+def short(text: str) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= 300 else text[:297] + "..."
+
+
+def version_tuple(text: str) -> tuple:
+    return tuple(int(n) for n in re.findall(r"\d+", text or "")[:3])
+
+
+def version_text() -> str:
+    """"1.1.0 (e210a79 · 2026-12-03)" in a copy from GitHub, otherwise just the version."""
+    code, out, _ = git("log", "-1", "--format=%h · %cs") if GIT_COPY else (1, "", "")
+    return f"{VERSION} ({out})" if code == 0 and out else VERSION
+
+
+def latest_release() -> dict:
+    """The newest release on GitHub (tag_name, html_url, body, assets). Raises an error when GitHub can't be reached.
+    A test copy (T_NOTES_TEST=1) may ask its own little server instead (T_NOTES_UPDATE_URL)."""
+    import urllib.request
+    url = (TEST and os.environ.get("T_NOTES_UPDATE_URL")) or RELEASES_API
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                                   "User-Agent": f"T-Notes/{VERSION}"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        release = json.loads(response.read().decode("utf-8"))
+    if not isinstance(release, dict):
+        raise ValueError("GitHub gave an unexpected answer")
+    return release
+
+
+def release_news(body: str) -> list[str]:
+    """The first block of the release notes (up to the first empty line), which says what is new.
+    A heading such as "What's new in 1.2.0:" is left out: the dialog shows the version already."""
+    lines: list[str] = []
+    for line in (body or "").splitlines():
+        if not line.strip():
+            if lines:
+                break
+            continue
+        line = re.sub(r"\*\*|`", "", line).lstrip("#").strip(" -*•\t")
+        if line and not line.endswith(":"):
+            lines.append(line[:160])
+    return lines[:8]
+
+
+def release_asset(release: dict) -> dict:
+    """The T-Notes.exe of a release, or {} when the release doesn't have one (yet)."""
+    return next((a for a in release.get("assets") or [] if isinstance(a, dict) and a.get("name") == EXE_ASSET), {})
+
+
+def new_exe_path() -> Path:
+    current = Path(sys.executable)
+    return current.with_name(current.stem + ".new" + current.suffix)
+
+
+def download_exe_update(asset: dict) -> str:
+    """Downloads the new T-Notes.exe next to this one (as T-Notes.new.exe) and checks its size and checksum.
+    Returns an error text, or "" when it is ready to be swapped in."""
+    import urllib.request
+    new = new_exe_path()
+    try:
+        url = str(asset.get("browser_download_url") or "")
+        if not (url.startswith("https://") or (TEST and url.startswith("http://127.0.0.1:"))):
+            raise OSError("the release has no T-Notes.exe to download")
+        request = urllib.request.Request(url, headers={"User-Agent": f"T-Notes/{VERSION}"})
+        digest = hashlib.sha256()
+        with urllib.request.urlopen(request, timeout=60) as response, new.open("wb") as out:
+            while chunk := response.read(1 << 20):
+                digest.update(chunk)
+                out.write(chunk)
+        size = new.stat().st_size
+        if size < 5_000_000 or (asset.get("size") and size != int(asset["size"])):
+            raise OSError("the download is incomplete")
+        wanted = str(asset.get("digest") or "")
+        if wanted.startswith("sha256:") and wanted[7:].lower() != digest.hexdigest():
+            raise OSError("the download is damaged: its checksum is wrong")
+        return ""
+    except Exception as error:  # noqa: BLE001 - any failure leaves the old exe as it was
+        try:
+            new.unlink()
+        except OSError:
+            pass
+        return short(str(error)) or type(error).__name__
+
+
+def swap_in_new_exe() -> str:
+    """Puts the downloaded T-Notes.new.exe in place of the running exe. A running exe can't be overwritten, but it
+    can be renamed: it becomes T-Notes.old-<time>.exe, which the next start deletes. Returns an error text or ""."""
+    current, new = Path(sys.executable), new_exe_path()
+    old = current.with_name(f"{current.stem}.old-{int(time.time())}{current.suffix}")
+    try:
+        current.rename(old)
+    except OSError as error:
+        return short(str(error))
+    try:
+        new.rename(current)
+    except OSError as error:
+        try:
+            old.rename(current)
+        except OSError:
+            pass
+        return short(str(error))
+    return ""
+
+
+def pull_update() -> tuple[str, str]:
+    """A copy from GitHub: git pull, then what the new version needs (new packages, a new T-Notes.exe starter).
+    Returns ("", "") when it worked, otherwise the name of the text that says what failed, and the error."""
+    _, old, _ = git("rev-parse", "HEAD")
+    code, out, err = git("pull", "--ff-only", timeout=300)
+    if code != 0:
+        return "upd_pull_failed", short(err or out) or f"git pull: exit {code}"
+    _, new, _ = git("rev-parse", "HEAD")
+    changed = set(git("diff", "--name-only", old, new)[1].splitlines()) if old and new and old != new else set()
+    if "requirements.txt" in changed:
+        python = Path(sys.executable).with_name("python.exe")
+        code, out, err = run_quiet([python if python.exists() else sys.executable, "-m", "pip", "install",
+                                    "--disable-pip-version-check", "-r", "requirements.txt"], timeout=1800)
+        if code != 0:
+            return "upd_pip_failed", short(err or out)
+    if changed & LAUNCHER_SOURCES:
+        error = rebuild_launcher()
+        if error:
+            return "upd_build_failed", error
+    log(f"updated {old[:7]} -> {new[:7]} ({len(changed)} files changed)")
+    return "", ""
+
+
+def rebuild_launcher() -> str:
+    """Builds the small T-Notes.exe starter of a copy from GitHub again, after an update changed its code or icon.
+    Returns an error text, or "" when it worked. The old exe is renamed, not overwritten: Windows may lock it."""
+    staging = APP_DIR / "build-new"
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        staging.mkdir()
+        code, out, err = run_quiet([CSC, "/nologo", "/target:winexe", "/optimize+", r"/win32icon:assets\t-notes.ico",
+                                    "/reference:System.Windows.Forms.dll", f"/out:{staging / 'T-Notes.exe'}",
+                                    r"launcher\TNotesLauncher.cs"])
+        if code != 0:
+            return short(out or err)
+        target = APP_DIR / "T-Notes.exe"
+        if target.exists():
+            target.rename(target.with_name(f"T-Notes.old-{int(time.time())}.exe"))
+        (staging / "T-Notes.exe").rename(target)
+        return ""
+    except OSError as error:
+        return short(str(error))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def fresh_environment() -> dict[str, str]:
+    """The environment for a new T-Notes that this one starts (the restart after an update). The one-file exe's own
+    settings stay out of it: where this copy unpacked itself (_PYI_...) and the Qt folders in there. Otherwise the
+    new copy would run from this copy's unpack folder, which is deleted when this copy closes."""
+    env = dict(os.environ)
+    if FROZEN:
+        unpacked = str(RESOURCES).lower()
+        env = {key: value for key, value in env.items() if not key.upper().startswith("_PYI_")}
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        for key in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+            if env.get(key, "").lower().startswith(unpacked):
+                del env[key]
+        env["PATH"] = os.pathsep.join(folder for folder in env.get("PATH", "").split(os.pathsep)
+                                      if folder and not folder.lower().startswith(unpacked))
+    return env
+
+
+def remove_old_builds() -> None:
+    """Deletes what an update renamed away, and a download that was cut off. The built exe may sit in Downloads,
+    so only its own files are touched."""
+    exe = Path(sys.executable) if FROZEN else APP_DIR / "T-Notes.exe"
+    try:
+        for file in exe.parent.iterdir():
+            name = file.name
+            if (name.startswith(exe.stem + ".old-") and name.endswith(exe.suffix)) or \
+                    (FROZEN and name == exe.stem + ".new" + exe.suffix):
+                try:
+                    file.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------- languages, fonts and little helpers
@@ -449,6 +669,9 @@ QToolButton#copyButton { border: 1px solid #3a3b45; padding: 2px 8px; }
 QToolButton#copyButton:hover { border-color: #0099ff; }
 QToolButton#link { color: #66c2ff; padding: 2px 6px; }
 QToolButton::menu-indicator { image: none; width: 0px; }
+QToolButton#update { background: #0099ff; color: #ffffff; padding: 3px 10px 3px 8px; }
+QToolButton#update:hover { background: #1aa3ff; }
+QToolButton#update:disabled { background: #1f5f8f; color: #d6ecff; }
 QPushButton { background: #24252d; color: #f4f4f7; border: 1px solid #3a3b45; border-radius: 6px; padding: 5px 14px; }
 QPushButton:hover { border-color: #0099ff; }
 QPushButton#primary { background: #0099ff; border-color: #0099ff; color: #ffffff; }
@@ -764,12 +987,28 @@ class Dialog(QDialog):
         super().showEvent(event)
 
 
-def ask(owner: "TNotes", question: str, yes: str, parent: QWidget | None = None) -> bool:
+def question(owner: "TNotes", text: str, yes: str, parent: QWidget | None = None, no: str = "",
+             details: list[str] | None = None) -> Dialog:
     dialog = Dialog(owner, APP_NAME, parent)
     dialog.setMinimumWidth(380)
-    dialog.add_text(question)
-    dialog.add_buttons(yes, owner.t("cancel"))
-    return dialog.exec() == QDialog.DialogCode.Accepted
+    dialog.add_text(text)
+    if details:
+        dialog.add_text("\n".join("•  " + line for line in details), "muted")
+    dialog.add_buttons(yes, no or owner.t("cancel"))
+    return dialog
+
+
+def ask(owner: "TNotes", text: str, yes: str, parent: QWidget | None = None, no: str = "",
+        details: list[str] | None = None) -> bool:
+    return question(owner, text, yes, parent, no, details).exec() == QDialog.DialogCode.Accepted
+
+
+def tell(owner: "TNotes", text: str, error: bool = False) -> None:
+    dialog = Dialog(owner, APP_NAME)
+    dialog.setMinimumWidth(380)
+    dialog.add_text(text, "error" if error else "")
+    dialog.add_buttons(owner.t("ok"))
+    dialog.exec()
 
 
 class PinDialog(Dialog):
@@ -1645,11 +1884,18 @@ class MainWindow(QWidget):
         self.pin.toggled.connect(owner.set_on_top)
         self.menu_button = icon_button(G["more"])
         self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.update_button = icon_button(G["update"], color=WHITE)     # only there while a new version waits
+        self.update_button.setObjectName("update")
+        self.update_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.update_button.clicked.connect(owner.update_clicked)
+        self.update_button.hide()
         head.addWidget(logo)
         head.addWidget(name)
         head.addSpacing(10)
         head.addWidget(self.hint)
         head.addStretch(1)
+        head.addWidget(self.update_button)
+        head.addSpacing(4)
         head.addWidget(self.search)
         head.addWidget(self.pin)
         head.addWidget(self.menu_button)
@@ -1686,8 +1932,20 @@ class MainWindow(QWidget):
         fit_input(self.search, o.fonts, 10, o.lang, turn=False)
         self.pin.setToolTip(t("on_top"))
         self.menu_button.setToolTip(t("menu"))
+        self.set_update_state(o.update_state)
         for card in self.cards:
             card.retranslate()
+
+    def set_update_state(self, state: str | None) -> None:
+        """The blue button next to the search box: "available" (click to install), "installing" or "restart"."""
+        o = self.owner
+        names = {"available": "update_ready", "installing": "upd_installing", "restart": "upd_restart"}
+        self.update_button.setVisible(state in names)
+        if state in names:
+            self.update_button.setText(o.t(names[state]))
+            self.update_button.setFont(o.fonts.ui(o.lang, 9.5))
+            self.update_button.setEnabled(state != "installing")
+            self.update_button.setToolTip(o.t("upd_restart_needed" if state == "restart" else "upd_notify"))
 
     # ---- one card or all four
     def toggle_expanded(self, name: str) -> None:
@@ -1787,8 +2045,10 @@ class MainWindow(QWidget):
 
 class TNotes(QObject):
     hotkeyPressed = Signal()
+    _relay = Signal(object)          # brings a job from a background thread to the window thread (later())
 
-    def __init__(self, app: QApplication, tray_only: bool = False, screenshots: Path | None = None):
+    def __init__(self, app: QApplication, tray_only: bool = False, screenshots: Path | None = None,
+                 updated: bool = False):
         super().__init__()
         self.app = app
         self.settings = Settings(SETTINGS_PATH)
@@ -1811,6 +2071,14 @@ class TNotes(QObject):
         self._ignore_clipboard_until = 0.0
         self._secret_on_clipboard = ""
         self._day = dt.date.today()
+        self.update_state: str | None = None    # None, "available" (on GitHub), "installing" or "restart" (on disk)
+        self._update_busy = False               # a check runs in the background
+        self._update_asked = False              # someone asked to check: say what was found, also "nothing new"
+        self._update_news: list[str] = []       # what the install question lists: the version and what is new
+        self._release: dict = {}                # the release on GitHub the built exe updates to
+        self._started_head = ""                 # the git commit a copy from GitHub started with
+        self._version_text = VERSION
+        self._relay.connect(self._run_job, Qt.ConnectionType.QueuedConnection)
 
         self.window = MainWindow(self)
         self.tray = QSystemTrayIcon(self.icon, self)
@@ -1866,9 +2134,23 @@ class TNotes(QObject):
         self.tray.show()
         if CAN_AUTOSTART:
             self.check_autostart()
+        remove_old_builds()
+        after(self, 10_000, self._remove_old_builds)      # again, once the old copy has surely closed
+        self.tray.messageClicked.connect(self._tray_message_clicked)
+        threading.Thread(target=self._remember_version, name="version", daemon=True).start()
+        if not TEST:
+            after(self, 5000, lambda: self.check_updates(quiet=True))
+            self._update_timer = QTimer(self)        # T-Notes stays in the tray for weeks: it looks again now and then
+            self._update_timer.setInterval(UPDATE_CHECK_HOURS * 3600 * 1000)
+            self._update_timer.timeout.connect(lambda: self.check_updates(quiet=True))
+            self._update_timer.start()
         key = shortcut_label(self.settings.get("shortcut"))
         if not tray_only:
             self.show_window()
+        if updated:
+            log(f"started after an update, version {VERSION}")
+            self.toast(self.t("upd_done", version=VERSION), 6000)
+        elif not tray_only:
             self.tray.showMessage(APP_NAME, self.t("tray_running", key=key), self.icon, 6000)
         if not self.hotkey_ok:
             text = self.t("shortcut_taken", key=key)
@@ -1968,8 +2250,9 @@ class TNotes(QObject):
         if self.vault.has_pin():
             m.addAction(t("pin_change"), self.change_pin)
         m.addAction(t("open_folder"), self.open_folder)
+        m.addAction(t("check_updates"), self.update_clicked)
         m.addSeparator()
-        version = m.addAction(t("version", version=VERSION))
+        version = m.addAction(t("version", version=self._version_text))
         version.setEnabled(False)
         m.addAction(t("quit"), self.quit)
 
@@ -2170,6 +2453,194 @@ class TNotes(QObject):
         except Exception as error:  # noqa: BLE001 - a failed copy must never stop the app
             log(f"backup failed: {error}")
 
+    # ---- updates: the blue button, the ⋯ menu and the tray message all come here
+    def later(self, job) -> None:
+        """Runs job() on the window thread. Widgets must never be touched from a background thread."""
+        self._relay.emit(job)
+
+    def _run_job(self, job) -> None:
+        job()
+
+    def _remember_version(self) -> None:
+        """Runs in a background thread at the start. A copy from GitHub remembers the commit it started with: when
+        the files on disk are newer (pulled from outside T-Notes), a restart finishes the update."""
+        code, head, _ = git("rev-parse", "HEAD") if GIT_COPY else (1, "", "")
+        self._started_head = head if code == 0 else ""
+        self._version_text = version_text()
+
+    def _remove_old_builds(self) -> None:
+        if self.update_state != "installing":            # not the download that is being written right now
+            remove_old_builds()
+
+    def update_clicked(self) -> None:
+        if self.update_state == "available":
+            self._ask_install()
+        elif self.update_state == "restart":
+            self._ask_restart()
+        elif self.update_state == "installing":
+            self.toast(self.t("upd_installing"))
+        else:
+            self.check_updates(quiet=False)
+
+    def _set_update_state(self, state: str | None) -> None:
+        self.update_state = state
+        self.window.set_update_state(state)
+
+    def check_updates(self, quiet: bool = False) -> None:
+        """Looks for a new version in a background thread. quiet: only a tray message when there is one."""
+        if not quiet:
+            self._update_asked = True
+            self.toast(self.t("upd_checking"))
+        if self._update_busy or self.update_state == "installing":
+            return
+        self._update_busy = True
+        threading.Thread(target=self._check_updates, name="update-check", daemon=True).start()
+
+    def _check_updates(self) -> None:
+        """Runs in a background thread; what it finds goes to _update_checked on the window thread."""
+        try:
+            found = self._look_for_release() if FROZEN else self._look_for_commits()
+        except Exception as error:  # noqa: BLE001 - no answer from GitHub, a broken answer, ...
+            found = ("problem", "upd_fetch_failed", short(f"{type(error).__name__}: {error}"))
+        self.later(lambda: self._update_checked(*found))
+
+    def _look_for_release(self) -> tuple:
+        """The built T-Notes.exe: is there a newer release on GitHub, with a T-Notes.exe to download?"""
+        release = latest_release()
+        tag = str(release.get("tag_name") or "")
+        if version_tuple(tag) <= version_tuple(VERSION) or not release_asset(release):
+            return ("latest",)
+        return ("new", tag.lstrip("vV"), release_news(str(release.get("body") or "")), release)
+
+    def _look_for_commits(self) -> tuple:
+        """A copy from GitHub: are there new commits on GitHub, or is the version on disk newer than this one?"""
+        if not shutil.which("git"):
+            return ("problem", "upd_no_git", "")
+        if not GIT_COPY:
+            return ("problem", "upd_not_repo", "")
+        code, _, err = git("fetch", "--quiet", "origin", timeout=120)
+        if code == 0:
+            code, count, err = git("rev-list", "--count", "HEAD..@{u}")
+            if code == 0:
+                if int(count or "0") > 0:
+                    _, subjects, _ = git("log", "--format=%s", "HEAD..@{u}")
+                    return ("new", "", subjects.splitlines()[:8], {})
+                _, head, _ = git("rev-parse", "HEAD")
+                return ("restart",) if self._started_head and head and head != self._started_head else ("latest",)
+        return ("problem", "upd_fetch_failed", short(err) or f"git: exit {code}")
+
+    def _update_checked(self, found: str, *info) -> None:
+        self._update_busy = False
+        asked, self._update_asked = self._update_asked, False
+        if self.update_state == "installing":               # an install started meanwhile: it has the last word
+            return
+        if found == "new":
+            version, news, release = info
+            first = self.update_state != "available"
+            self._update_news = ([self.t("version", version=version)] if version else []) + news
+            self._release = release
+            self._set_update_state("available")
+            if asked:
+                self._ask_install()
+            elif first:
+                self.tray.showMessage(APP_NAME, self.t("upd_notify"), self.icon, 10000)
+        elif found == "restart":
+            self._set_update_state("restart")
+            if asked:
+                self._ask_restart()
+        elif found == "problem":
+            name, error = info
+            log("update check: " + self.locales["en"].get(name, name).replace("{error}", error))
+            if asked:
+                self.show_window()
+                tell(self, self.t(name, error=error), error=True)
+        else:
+            if self.update_state == "available":           # the release was taken back
+                self._set_update_state(None)
+            if asked:
+                self.toast(self.t("upd_latest"))
+
+    def _tray_message_clicked(self) -> None:
+        if self.update_state == "available":
+            self._ask_install()
+
+    def _ask_install(self) -> None:
+        self.show_window()
+        if ask(self, self.t("upd_available"), self.t("upd_install"), no=self.t("upd_later"),
+               details=self._update_news):
+            self._start_install()
+
+    def _ask_restart(self) -> None:
+        self.show_window()
+        if ask(self, self.t("upd_restart_needed"), self.t("upd_restart"), no=self.t("upd_later")):
+            self.restart()
+
+    def _start_install(self) -> None:
+        if self.update_state != "available":
+            return
+        self._set_update_state("installing")
+        self.toast(self.t("upd_installing"), 6000)
+        threading.Thread(target=self._install_update, args=(dict(self._release),), name="update-install",
+                         daemon=True).start()
+
+    def _install_update(self, release: dict) -> None:
+        """Runs in a background thread. The built exe downloads its new self; a copy from GitHub runs git pull."""
+        try:
+            if FROZEN:
+                name, error = "upd_download_page", download_exe_update(release_asset(release))
+            else:
+                name, error = pull_update()
+        except Exception as problem:  # noqa: BLE001 - whatever happens, this version keeps running
+            name, error = "upd_pull_failed", short(f"{type(problem).__name__}: {problem}")
+        if error:
+            log(f"update failed: {error}")
+            self.later(lambda: self._install_failed(name, error))
+        else:
+            self.later(self._finish_install)
+
+    def _finish_install(self) -> None:
+        if FROZEN:
+            error = swap_in_new_exe()
+            if error:
+                log(f"update failed: {error}")
+                return self._install_failed("upd_download_page", error)
+            log(f"updated to {self._release.get('tag_name')}")
+        self.restart()
+
+    def _install_failed(self, name: str, error: str) -> None:
+        self._set_update_state("available")
+        self.show_window()
+        if name == "upd_download_page" and not TEST:       # the exe: the new one can still be downloaded by hand
+            QDesktopServices.openUrl(QUrl(str(self._release.get("html_url") or RELEASES_PAGE)))
+        tell(self, self.t(name, error=error), error=True)
+
+    def restart(self) -> None:
+        """Starts the new version and closes this one. The new copy opens the window if this one showed it."""
+        visible = self.window.isVisible()
+        self.toast(self.t("upd_restarting"), 3000)
+        self.window.notes.save()
+        self.window.save_layout()
+        self.settings.save_now()
+        if self.hotkeys:
+            self.hotkeys.stop()                  # the new copy takes over the shortcut ...
+        self.server.close()                      # ... and the name a second start looks for
+        try:
+            subprocess.Popen(launch_command(*([] if visible else ["--tray"]), "--updated"), cwd=str(APP_DIR),
+                             env=fresh_environment())
+        except OSError as error:                 # keep running as before
+            log(f"restart failed: {error}")
+            self.server.listen(SERVER_NAME)
+            if IS_WINDOWS:
+                self.hotkeys = keys.HotkeyListener(self.hotkeyPressed.emit)
+                self.hotkey_ok = self.register_shortcut()
+            self._set_update_state("restart")
+            tell(self, self.t("upd_pull_failed", error=short(str(error))), error=True)
+            return
+        after(self, 300, self.quit)
+
+    def open_dialogs(self) -> list[QDialog]:
+        return [w for w in QApplication.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()]
+
     # ---- quitting
     def quit(self) -> None:
         self.quitting = True
@@ -2227,7 +2698,12 @@ class TNotes(QObject):
                     "codes": [code["title"] for code in self.store.codes()],
                     "clips": [clip["text"] for clip in self.store.clips()][:10],
                     "unlocked": self.vault.is_unlocked(), "toast": w.toast.text() if w.toast.isVisible() else "",
-                    "on_top": bool(w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)}
+                    "on_top": bool(w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint),
+                    "version": VERSION, "version_text": self._version_text, "pid": os.getpid(),
+                    "update": self.update_state, "checking": self._update_busy,
+                    "update_button": w.update_button.text() if not w.update_button.isHidden() else "",
+                    "dialogs": [" | ".join(label.text() for label in dialog.findChildren(QLabel) if label.text())
+                                for dialog in self.open_dialogs()]}
         if name == "grab":
             w.grab().save(arg)
             return {"ok": True}
@@ -2265,6 +2741,17 @@ class TNotes(QObject):
             return {"ok": True}
         if name == "launch_command":
             return {"command": subprocess.list2cmdline(launch_command("--tray")), "frozen": FROZEN}
+        if name == "update_check":                       # "update_check quiet": as at the start, no questions
+            self.check_updates(quiet=arg == "quiet")
+            return {"ok": True}
+        if name == "update_install":                     # as if "Install update" was clicked
+            self._start_install()
+            return {"ok": self.update_state == "installing"}
+        if name == "close_dialogs":
+            dialogs = self.open_dialogs()
+            for dialog in dialogs:
+                dialog.reject()
+            return {"closed": len(dialogs)}
         if name == "hide":
             self.hide_window()
             return {"ok": True}
@@ -2348,6 +2835,12 @@ class TNotes(QObject):
             dialog_picture(PinDialog(self, "enter"), f"pin-{code}")
             dialog_picture(PinDialog(self, "new"), f"pin-new-{code}")
             dialog_picture(CodeDialog(self, "Push to GitHub", "git push origin main"), f"code-{code}")
+            self._update_news = [self.t("version", version="1.2.0"), "Small fixes and improvements"]
+            self._set_update_state("available")
+            grab(w, f"update-{code}")
+            dialog_picture(question(self, self.t("upd_available"), self.t("upd_install"), no=self.t("upd_later"),
+                                    details=self._update_news), f"update-dialog-{code}")
+            self._set_update_state(None)
         log(f"screenshots saved in {folder}")
         self.app.quit()
 
@@ -2398,7 +2891,7 @@ def main() -> int:
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     apply_palette(app)
     app.setStyleSheet(STYLE)
-    notes = TNotes(app, tray_only=tray_only, screenshots=screenshots)
+    notes = TNotes(app, tray_only=tray_only, screenshots=screenshots, updated="--updated" in args)
     app.aboutToQuit.connect(notes.shutdown)
     code = app.exec()
     del notes

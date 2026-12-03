@@ -10,3 +10,7 @@ test-output/
 # Built by PyInstaller (tnotes.spec, tools\build_exe.cmd)
 build/
 dist/
+
+# Left behind by an update (the next start deletes them)
+*.old-*.exe
+build-new/
