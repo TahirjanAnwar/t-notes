@@ -2,6 +2,7 @@
 
 Your day plan, notes, codes and clipboard in one small window, for Windows 10 and 11.
 Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it.
+Press **Ctrl+Alt+D** to draw on the screen: to show something in a presentation, a video call or a recording.
 
 ![T-Notes in English](docs/screenshot-en.png)
 
@@ -17,6 +18,39 @@ Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it.
   Copies that password managers mark as private are not kept.
 
 The search box looks in all four. The ⤢ button shows one part big. The pin keeps T-Notes on top of other windows.
+Both shortcuts can be changed: ⋯ menu → **Change shortcuts**.
+
+## Draw on the screen
+
+Press **Ctrl+Alt+D** in any program, or click the pen button in T-Notes (it steps aside and comes back after).
+The screen holds still and you draw on it. **Esc** ends it.
+
+![Draw mode](docs/screenshot-draw.png)
+
+- **Tools**: pen, highlighter, laser pen (its line fades away), arrow, box, circle, eraser, and move for pictures.
+  Shift keeps an arrow level (or at 45°), a box square and a circle round.
+- **Colours**: red, yellow, green, blue, white and black. The mouse wheel (or + and −) makes the line thicker or
+  thinner. Dragging with the right mouse button rubs out.
+- **Boards**: W shows an empty white board, K a black one; the same key goes back to the screen.
+  Each one keeps its own drawing until draw mode ends.
+- **Pictures**: Ctrl+V pastes a screenshot (Win+Shift+S) or a copied picture. You can also drag picture files in.
+  Drag a picture to move it, or a corner to make it bigger or smaller.
+- **Copy and save**: Ctrl+C copies the screen (or board) with your drawing as one picture, to paste in a chat or
+  a document.
+  Ctrl+S saves it in `Pictures\T-Notes`.
+- Ctrl+Z undoes, Ctrl+Y does it again. The bin button clears the page. A mouse, a pen or a touch screen all work.
+
+| Key | | Key | |
+|---|---|---|---|
+| P | pen | E | eraser |
+| H | highlighter | M | move pictures |
+| L | laser pen | 1 to 6 | colours |
+| A | arrow | W / K | white / black board |
+| R | box | Delete | remove the chosen picture |
+| C | circle | Esc | end draw mode |
+
+Draw mode is a window over the whole screen, so people see your drawing when you share your whole screen in Zoom,
+Teams or Meet, and screen recordings have it too.
 
 ## Download
 
@@ -51,8 +85,8 @@ The check only asks GitHub which version is the newest: nothing about you or you
 
 A copy from GitHub (with Python) updates itself the same way, with `git pull`.
 
-T-Notes 1.0.0 doesn't have the button yet. To get 1.1.0 once by hand: quit T-Notes (⋯ menu → **Quit**), download
-the new `T-Notes.exe`, put it in place of the old one and start it.
+T-Notes 1.0.0 doesn't have the button yet. To get the new version once by hand: quit T-Notes (⋯ menu → **Quit**),
+download the new `T-Notes.exe`, put it in place of the old one and start it.
 
 ## Your data
 
@@ -76,8 +110,9 @@ English, Uyghur, Turkish, Arabic and Dutch (⋯ menu → Language).
 ## For developers
 
 - `tnotes.py`: the window, the tray icon and the clipboard list (Qt for Python, PySide6)
+- `draw.py`: draw mode (the drawing window, its tools, boards and pictures)
 - `store.py`: everything T-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt)
-- `winkeys.py`: the system-wide shortcut and bringing the window to the front (Win32 through ctypes)
+- `winkeys.py`: the system-wide shortcuts and bringing a window to the front (Win32 through ctypes)
 - `locales/*.json`: the app's texts in five languages
 - `tnotes.spec` and `tools\build_exe.cmd`: build the one-file `dist\T-Notes.exe` for the Releases page (PyInstaller)
 
@@ -85,17 +120,21 @@ Checks:
 
 ```
 .venv\Scripts\python.exe tools\check_store.py
+.venv\Scripts\python.exe tools\check_draw.py
 .venv\Scripts\python.exe tools\check_app.py [--exe dist\T-Notes.exe]
 .venv\Scripts\python.exe tools\check_update.py
 ```
 
 - `check_store.py`: the data part (tasks, notes, codes, clipboard, PIN lock)
-- `check_app.py`: the real window with real keystrokes, in a test copy with its own data. With `--exe` it checks
-  the built `T-Notes.exe` the same way.
+- `check_draw.py`: draw mode on a made-up screen: every tool, undo, the boards, pasting, moving and resizing
+  pictures, copy and save, the keys, the speed with many lines, and its texts in all five languages
+- `check_app.py`: the real window with real keystrokes and mouse (draw mode too), in a test copy with its own data.
+  With `--exe` it checks the built `T-Notes.exe` the same way.
 - `check_update.py`: the update button for real. A copy of the built `T-Notes.exe` updates itself from a little
   server on this PC that plays GitHub (a damaged download is refused, a good one is swapped in), and a test clone
   updates itself with `git pull`. Build `dist\T-Notes.exe` first.
-- `tnotes.py --screenshot DIR` with `T_NOTES_HOME` set: pictures of the window in every language, with sample data
+- `tnotes.py --screenshot DIR` with `T_NOTES_HOME` set: pictures of the window in every language, and of draw mode,
+  with sample data
 
 ## License
 

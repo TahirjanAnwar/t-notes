@@ -48,7 +48,7 @@ PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
 DIST_EXE = ROOT / "dist" / "T-Notes.exe"
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / r"Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 VERSION = re.search(r'^VERSION = "([^"]+)"', (ROOT / "tnotes.py").read_text(encoding="utf-8"), re.M).group(1)
-SOURCES = ["tnotes.py", "store.py", "vault.py", "winkeys.py", "tnotes.spec", "requirements.txt", ".gitignore"]
+SOURCES = ["tnotes.py", "draw.py", "store.py", "vault.py", "winkeys.py", "tnotes.spec", "requirements.txt", ".gitignore"]
 FOLDERS = ["locales", "assets", "launcher"]
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="T-Notes test", GIT_AUTHOR_EMAIL="test@example.invalid",
                GIT_COMMITTER_NAME="T-Notes test", GIT_COMMITTER_EMAIL="test@example.invalid",
@@ -157,6 +157,41 @@ def unpacked_folders() -> set[str]:
     return {folder.name for folder in Path(buffer.value).glob("_MEI*")}
 
 
+LIST_TEST_PROCESSES = (
+    "$out = $env:T_NOTES_TEST_OUT.ToLower(); ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | "
+    "Where-Object { $_.ProcessId -ne $PID -and ("
+    "($_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith($out)) -or "
+    "($_.CommandLine -and $_.CommandLine.ToLower().Contains($out))) } | "
+    "Select-Object ProcessId, ParentProcessId, Name)")
+
+
+def test_processes() -> list[dict]:
+    """Programs running from the test folder: their exe, or the script on their command line, is in it."""
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", LIST_TEST_PROCESSES],
+                            env=dict(os.environ, T_NOTES_TEST_OUT=str(OUT)), capture_output=True, text=True,
+                            timeout=60)
+    if result.returncode or result.stderr.strip():
+        raise RuntimeError("couldn't list the running programs: " + result.stderr.strip()[:200])
+    return json.loads(result.stdout or "[]")
+
+
+def stop_leftovers(wait: float = 10) -> list[str]:
+    """Test copies still running after a part has ended. A failed step can leave one behind, maybe with an error
+    box on the screen. After a short wait they are ended: a one-file exe's inner process first, so its outer one
+    can still clear away the unpacked files."""
+    end = time.time() + wait
+    found = test_processes()
+    while found and time.time() < end:
+        time.sleep(1)
+        found = test_processes()
+    pids = {p["ProcessId"] for p in found}
+    inner = [p for p in found if p["ParentProcessId"] in pids]
+    for p in inner + [p for p in found if p not in inner]:
+        if p in inner or not wait_gone(p["ProcessId"], 5):
+            subprocess.run(["taskkill", "/F", "/PID", str(p["ProcessId"])], capture_output=True)
+    return [f"{p['Name']} {p['ProcessId']}" for p in found]
+
+
 def run_key_value() -> str:
     import winreg
     try:
@@ -169,12 +204,14 @@ def run_key_value() -> str:
 # ---------------------------------------------------------------- talking to a test copy
 
 class TestCopy:
-    """A T-Notes with its own data folder (and so its own single-instance name), test shortcut Ctrl+Alt+F11."""
+    """A T-Notes with its own data folder (and so its own single-instance name), test shortcuts Ctrl+Alt+F11 and
+    Ctrl+Alt+F12 (draw mode), so it never fights the real T-Notes for Ctrl+Alt+N or Ctrl+Alt+D."""
 
     def __init__(self, home: Path, **env):
         remove_tree(home)
         home.mkdir(parents=True)
-        (home / "settings.json").write_text(json.dumps({"shortcut": "Ctrl+Alt+F11", "language": "en"}),
+        (home / "settings.json").write_text(json.dumps({"shortcut": "Ctrl+Alt+F11", "draw_shortcut": "Ctrl+Alt+F12",
+                                                        "language": "en"}),
                                             encoding="utf-8")
         self.home = home
         self.env = dict(os.environ, T_NOTES_HOME=str(home), T_NOTES_TEST="1", **env)
@@ -380,6 +417,8 @@ def check_exe() -> None:
         except subprocess.TimeoutExpired:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
         github.close()
+    leftovers = stop_leftovers()
+    check("no test copy is left running", not leftovers, ", ".join(leftovers))
     end = time.time() + 15
     while unpacked_folders() - unpacked_before and time.time() < end:
         time.sleep(0.3)
@@ -503,6 +542,8 @@ def check_git() -> None:
         junction = app / ".venv"
         if os.path.isjunction(junction):
             os.rmdir(junction)                     # the link only; the real .venv stays
+    leftovers = stop_leftovers()
+    check("no test copy is left running", not leftovers, ", ".join(leftovers))
     copy.no_errors()
 
 

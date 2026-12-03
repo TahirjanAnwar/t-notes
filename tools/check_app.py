@@ -7,9 +7,13 @@ It works them with real keystrokes and checks that:
   - a copied secret is marked private (not in Win+V history) and leaves the clipboard after 30 seconds
   - the languages switch, search works, a note saves itself
   - a second start shows the first copy's window; after a restart everything is still there
+  - draw mode (test shortcut Ctrl+Alt+F12), with the real mouse and keys: lines, keys for tools and colours, the
+    right button rubs out, Ctrl+Z, the white board, pasting and moving a picture, Ctrl+C, Ctrl+S, Esc, the pen button
+    (T-Notes steps aside and comes back) and the T-Notes shortcut while drawing. Copy and save only run on the white
+    board, so no picture of the real screen is copied or saved; the mouse goes back where it was.
 It waits until nobody has touched the keyboard or mouse for a few seconds and stops at once if the window it is
-about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard text
-and never touches the real T-Notes data or the start-with-Windows list.
+about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
+or picture) and never touches the real T-Notes data or the start-with-Windows list.
 
     .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR] [--exe dist\\T-Notes.exe]
 
@@ -24,6 +28,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -48,7 +53,7 @@ OUT = Path(ARGS[0] if ARGS else ROOT / "test-output" / ("exe" if EXE else "app")
 HOME = OUT / "home"
 REAL_HOME = Path(os.environ.get("APPDATA") or Path.home()) / "T-Notes"
 PYTHON = ROOT / ".venv" / "Scripts" / "pythonw.exe"
-VK_F11, VK_ESCAPE, VK_RETURN = 0x7A, 0x1B, 0x0D
+VK_F11, VK_F12, VK_ESCAPE, VK_RETURN = 0x7A, 0x7B, 0x1B, 0x0D
 UYGHUR_TASK = "قوي گۆشى ئېلىش"
 
 user32, kernel32 = winkeys.user32, winkeys.kernel32
@@ -70,7 +75,12 @@ kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalSize.restype = ctypes.c_size_t
 kernel32.GetTickCount.restype = wintypes.DWORD
-CF_UNICODETEXT = 13
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+CF_UNICODETEXT, CF_DIB = 13, 8
+INPUT_MOUSE = 0
+MOUSE_MOVE, MOUSE_ABSOLUTE, MOUSE_VIRTUALDESK = 0x0001, 0x8000, 0x4000
+MOUSE_BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010)}     # down, up
 
 results: list[tuple[str, bool, str]] = []
 
@@ -140,6 +150,40 @@ def describe(hwnd: int) -> str:
     return f"'{title.value[:40]}' pid {winkeys.window_pid(hwnd)}"
 
 
+def mouse(flags: int, x: int = 0, y: int = 0) -> None:
+    """One real mouse event; x and y are screen pixels (the whole desktop, all screens)."""
+    left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    width, height = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+    event = winkeys.INPUT(type=INPUT_MOUSE)
+    dx = round((x - left) * 65535 / max(1, width - 1)) if flags & MOUSE_MOVE else 0
+    dy = round((y - top) * 65535 / max(1, height - 1)) if flags & MOUSE_MOVE else 0
+    extra = MOUSE_ABSOLUTE | MOUSE_VIRTUALDESK if flags & MOUSE_MOVE else 0
+    event.u.mi = winkeys.MOUSEINPUT(dx, dy, 0, flags | extra, 0, 0)
+    winkeys.send([event])
+
+
+def mouse_drag(points: list[tuple[int, int]], button: str = "left") -> None:
+    """Presses a mouse button at the first point, moves through the others and lets go (always)."""
+    down, up = MOUSE_BUTTONS[button]
+    mouse(MOUSE_MOVE, *points[0])
+    time.sleep(0.05)
+    mouse(down)
+    try:
+        for point in points[1:]:
+            time.sleep(0.012)
+            mouse(MOUSE_MOVE, *point)
+        time.sleep(0.05)
+    finally:
+        mouse(up)
+    time.sleep(0.2)
+
+
+def cursor_position() -> tuple[int, int]:
+    point = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(point))
+    return point.x, point.y
+
+
 def must_be_front(hwnd: int, what: str) -> None:
     front = winkeys.foreground()
     if front != hwnd:
@@ -197,6 +241,52 @@ def set_clipboard(text: str, private: bool = False) -> None:
         user32.CloseClipboard()
 
 
+def set_clipboard_picture(width: int, height: int) -> None:
+    """A green test picture on the clipboard, the way Win+Shift+S puts a screenshot there (a DIB). It is kept out
+    of the Win+V history."""
+    header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 32, 0, width * height * 4, 2835, 2835, 0, 0)
+    pixels = bytes((0x46, 0x7D, 0x2D, 0xFF)) * (width * height)
+    open_clipboard()
+    try:
+        user32.EmptyClipboard()
+        user32.SetClipboardData(CF_DIB, global_copy(header + pixels))
+        user32.SetClipboardData(user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory"),
+                                global_copy(b"\0\0\0\0"))
+    finally:
+        user32.CloseClipboard()
+
+
+def save_clipboard() -> dict[int, bytes]:
+    """The clipboard's text and picture, to put back after the test."""
+    open_clipboard()
+    try:
+        return {fmt: data for fmt in (CF_UNICODETEXT, CF_DIB) if (data := read_format(fmt))}
+    finally:
+        user32.CloseClipboard()
+
+
+def restore_clipboard(saved: dict[int, bytes]) -> None:
+    open_clipboard()
+    try:
+        user32.EmptyClipboard()
+        for fmt, data in saved.items():
+            user32.SetClipboardData(fmt, global_copy(data))
+    finally:
+        user32.CloseClipboard()
+
+
+def clipboard_picture_size() -> tuple[int, int] | None:
+    open_clipboard()
+    try:
+        data = read_format(CF_DIB)
+    finally:
+        user32.CloseClipboard()
+    if not data or len(data) < 12:
+        return None
+    width, height = struct.unpack_from("<ii", data, 4)
+    return width, abs(height)
+
+
 def clipboard_mark(name: str) -> bytes | None:
     """The data of a marker format on the clipboard, or None when it isn't there."""
     fmt = user32.RegisterClipboardFormatW(name)
@@ -252,6 +342,132 @@ def in_front(state) -> bool:
     return state["visible"] and state["foreground"] == state["window"]
 
 
+def wait_draw(test, timeout: float, what: str):
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        try:
+            last = command("draw_state")
+            if last and test(last):
+                return last
+        except ConnectionError:
+            pass
+        time.sleep(0.1)
+    raise Stop(f"timed out waiting for: {what} (last: {json.dumps(last, ensure_ascii=False)[:300]})")
+
+
+def drawing_in_front(state) -> bool:
+    return bool(state.get("open")) and state["foreground"] == state["window"]
+
+
+def check_draw_mode() -> None:
+    """Draw mode with the real mouse and keys (see the top of this file)."""
+    screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    user32.SetCursorPos(screen_w // 2, screen_h // 2)          # draw mode opens on the screen under the mouse
+    time.sleep(0.2)
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(drawing_in_front, 5, "draw mode to open in front")
+    ratio = d["ratio"]
+    gx, gy, gw, gh = d["geometry"]
+    check("the draw shortcut opens draw mode in front, over the whole screen",
+          (round(gw * ratio), round(gh * ratio)) == (screen_w, screen_h), f"{d['geometry']} x {ratio}")
+    window = d["window"]
+
+    def at(x: float, y: float) -> tuple[int, int]:
+        return round((gx + x) * ratio), round((gy + y) * ratio)
+
+    def track(start, end, steps: int = 14) -> list[tuple[int, int]]:
+        return [at(start[0] + (end[0] - start[0]) * i / steps, start[1] + (end[1] - start[1]) * i / steps)
+                for i in range(steps + 1)]
+
+    def keys_to_drawing(*vks: int, ctrl: bool = False) -> None:
+        must_be_front(window, "draw mode")
+        for vk in vks:
+            winkeys.combo(vk, *([winkeys.VK_CONTROL] if ctrl else []))
+        time.sleep(0.25)
+
+    must_be_front(window, "draw mode")
+    mouse_drag(track((300, 400), (580, 470)))
+    d = command("draw_state")
+    check("dragging the real mouse draws a line", d["items"]["screen"] == ["pen"], str(d["items"]))
+    keys_to_drawing(ord("A"), ord("4"))
+    mouse_drag(track((300, 620), (700, 520)))
+    d = command("draw_state")
+    check("A and 4 pick a blue arrow, and it draws one", d["items"]["screen"] == ["pen", "arrow"]
+          and (d["tool"], d["colour"]) == ("arrow", "blue"), f"{d['items']} {d['tool']} {d['colour']}")
+    must_be_front(window, "draw mode")
+    mouse_drag(track((400, 370), (400, 470)), button="right")
+    d = command("draw_state")
+    check("dragging with the right button rubs a line out", d["items"]["screen"] == ["arrow"], str(d["items"]))
+    keys_to_drawing(ord("Z"), ctrl=True)
+    d = command("draw_state")
+    check("Ctrl+Z brings it back", d["items"]["screen"] == ["pen", "arrow"], str(d["items"]))
+
+    # The white board: the picture steps happen here, so nothing of the real screen is copied or saved
+    keys_to_drawing(ord("W"))
+    mouse_drag(track((500, 300), (900, 360)))
+    d = command("draw_state")
+    check("W shows the white board, with its own drawing", d["page"] == "white" and d["items"]["white"] == ["arrow"]
+          and len(d["items"]["screen"]) == 2, f"{d['page']} {d['items']}")
+    set_clipboard_picture(320, 200)
+    keys_to_drawing(ord("V"), ctrl=True)
+    d = wait_draw(lambda s: s["pictures"], 3, "the pasted picture")
+    check("Ctrl+V pastes a copied picture (like a Win+Shift+S screenshot), chosen, with the move tool",
+          d["tool"] == "move" and d["selected"] is not None and d["pictures"][0][2:] == [round(320 / ratio, 1),
+                                                                                       round(200 / ratio, 1)],
+          f"{d['pictures']} {d['tool']}")
+    x, y, width, height = d["pictures"][0]
+    must_be_front(window, "draw mode")
+    mouse_drag(track((x + width / 2, y + height / 2), (x + width / 2 + 120, y + height / 2 + 60)))
+    d = command("draw_state")
+    moved = d["pictures"][0]
+    check("dragging it with the mouse moves it", abs(moved[0] - x - 120) <= 1 and abs(moved[1] - y - 60) <= 1,
+          f"{[x, y]} -> {moved[:2]}")
+    command(f"draw_grab {OUT / 'draw-white-board.png'}")
+    keys_to_drawing(ord("C"), ctrl=True)
+    time.sleep(0.4)
+    size = clipboard_picture_size()
+    check("Ctrl+C copies the board as one picture, as big as the screen", size == (screen_w, screen_h), str(size))
+    keys_to_drawing(ord("S"), ctrl=True)
+    d = wait_draw(lambda s: s["saved"], 3, "the saved picture")
+    saved = Path(d["saved"][0])
+    check("Ctrl+S saves a PNG, in the test copy's folder (never in your Pictures)",
+          saved.exists() and saved.parent == HOME / "drawings" and saved.suffix == ".png", str(saved))
+    keys_to_drawing(ord("W"))
+    d = command("draw_state")
+    check("W again goes back to the screen", d["page"] == "screen" and len(d["items"]["screen"]) == 2)
+    keys_to_drawing(VK_ESCAPE)
+    d = command("draw_state")
+    check("Esc ends draw mode", not d["open"])
+
+    # The pen button: T-Notes steps aside and comes back; the draw shortcut toggles; the T-Notes shortcut wins
+    command("show")
+    wait_for(lambda s: s["visible"], 3, "the window")
+    command("draw button")
+    d = wait_draw(drawing_in_front, 5, "draw mode from the pen button")
+    state = command("state")
+    check("the pen button: T-Notes steps aside for draw mode", not state["visible"] and state["drawing"])
+    window = d["window"]
+    keys_to_drawing(VK_ESCAPE)
+    wait_for(lambda s: s["visible"] and not s["drawing"], 5, "T-Notes to come back")
+    check("... and comes back when draw mode ends", True)
+    command("hide")
+    time.sleep(0.4)
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(drawing_in_front, 5, "draw mode")
+    window = d["window"]
+    must_be_front(window, "draw mode")
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(lambda s: not s["open"], 3, "the draw shortcut to end draw mode")
+    check("the draw shortcut ends draw mode again", True)
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(drawing_in_front, 5, "draw mode")
+    winkeys.combo(VK_F11, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    state = wait_for(lambda s: s["visible"] and not s["drawing"], 5, "T-Notes over draw mode")
+    check("the T-Notes shortcut while drawing ends draw mode and opens T-Notes", True)
+    command("hide")
+
+
 def start(*extra: str) -> subprocess.Popen:
     env = dict(os.environ, T_NOTES_HOME=str(HOME), T_NOTES_TEST="1")
     program = [str(EXE)] if EXE else [str(PYTHON), str(ROOT / "tnotes.py")]
@@ -304,8 +520,8 @@ def main() -> int:
     if HOME.exists():
         shutil.rmtree(HOME)
     HOME.mkdir(parents=True)
-    (HOME / "settings.json").write_text(json.dumps({"shortcut": "Ctrl+Alt+F11", "language": "en"}),
-                                        encoding="utf-8")
+    (HOME / "settings.json").write_text(json.dumps({"shortcut": "Ctrl+Alt+F11", "draw_shortcut": "Ctrl+Alt+F12",
+                                                    "language": "en"}), encoding="utf-8")
     real_running = real_tnotes_running()
     if real_running:
         print("The real T-Notes is running: it would keep the test copies in your list, so the clipboard steps "
@@ -322,7 +538,8 @@ def main() -> int:
     print("Waiting until the keyboard and mouse are idle...", flush=True)
     wait_until_idle()
     original_window = winkeys.foreground()
-    original_clipboard = get_clipboard()
+    original_clipboard = save_clipboard()
+    original_cursor = cursor_position()
     process = start()
     notepad = None
     try:
@@ -330,7 +547,10 @@ def main() -> int:
         started = time.time()
         state = wait_for(in_front, 15, "the window to open in front")
         check("a normal start opens the window in front", True, f"{time.time() - started:.1f} s")
-        check("the test shortcut works", state["hotkey_ok"] is True)
+        check("the test shortcuts work", state["hotkey_ok"] is True and state["draw_hotkey_ok"] is True)
+        formats = (command("image_formats") or {}).get("formats", [])
+        check("pasted pictures can be PNG, JPEG, GIF, WebP and BMP",
+              all(f in formats for f in ("png", "jpeg", "gif", "webp", "bmp")), ", ".join(formats))
         if EXE:
             reply = command("launch_command") or {}
             wanted = subprocess.list2cmdline([str(EXE), "--tray"])
@@ -432,7 +652,10 @@ def main() -> int:
         check("a note saves itself", "Shopping list: milk, bread" in state["notes"], json.dumps(state["notes"]))
         command("hide")
 
-        # 5. A second start shows the first window; after a restart everything is still there
+        # 5. Draw mode, with the real mouse and keyboard
+        check_draw_mode()
+
+        # 6. A second start shows the first window; after a restart everything is still there
         second = start()
         try:
             code = second.wait(15 if EXE else 8)
@@ -456,7 +679,8 @@ def main() -> int:
         stop(process)
         if notepad:
             notepad.kill()
-        set_clipboard(original_clipboard)
+        restore_clipboard(original_clipboard)
+        user32.SetCursorPos(*original_cursor)
         if original_window:
             winkeys.focus_window(original_window, 1.0)
 

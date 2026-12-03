@@ -1,5 +1,6 @@
-"""Windows helpers for T-Notes: the system-wide shortcut and bringing the window to the front.
-The same code as in Terjiman. Everything talks to user32 through ctypes, so no extra packages are needed.
+"""Windows helpers for T-Notes: the system-wide shortcuts and bringing a window to the front.
+The same code as in Terjiman, with room for a second shortcut (draw mode). Everything talks to user32 through
+ctypes, so no extra packages are needed.
 """
 from __future__ import annotations
 
@@ -185,8 +186,9 @@ def shortcut_to_windows(key: int, ctrl: bool, shift: bool, alt: bool, win: bool)
 
 
 class HotkeyListener(threading.Thread):
-    """Owns the system-wide shortcut. RegisterHotKey belongs to a thread, so this thread runs its own message loop
-    and calls callback() (on this thread) each time the shortcut is pressed."""
+    """Owns the system-wide shortcuts, by number (T-Notes: 1 opens the window, 2 starts draw mode). RegisterHotKey
+    belongs to a thread, so this thread runs its own message loop and calls callback(number) (on this thread) each
+    time a shortcut is pressed."""
 
     _SET = WM_APP + 1
 
@@ -195,8 +197,8 @@ class HotkeyListener(threading.Thread):
         self._callback = callback
         self._ready = threading.Event()
         self._answered = threading.Event()
-        self._wanted = (0, 0)
-        self._result = False
+        self._wanted: dict[int, tuple[int, int]] = {}
+        self._results: dict[int, bool] = {}
         self._thread_id = 0
         self.start()
         self._ready.wait(3)
@@ -206,31 +208,32 @@ class HotkeyListener(threading.Thread):
         user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)   # makes the message queue
         self._thread_id = kernel32.GetCurrentThreadId()
         self._ready.set()
-        registered = False
+        registered: set[int] = set()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == WM_HOTKEY and msg.wParam == 1:
+            if msg.message == WM_HOTKEY and msg.wParam in registered:
                 try:
-                    self._callback()
+                    self._callback(int(msg.wParam))
                 except Exception:   # noqa: BLE001 - never let the shortcut thread die
                     pass
             elif msg.message == self._SET:
-                if registered:
-                    user32.UnregisterHotKey(None, 1)
-                    registered = False
-                mods, vk = self._wanted
-                if vk:
-                    registered = bool(user32.RegisterHotKey(None, 1, mods | MOD_NOREPEAT, vk))
-                self._result = registered or not vk
+                number = int(msg.wParam)
+                if number in registered:
+                    user32.UnregisterHotKey(None, number)
+                    registered.discard(number)
+                mods, vk = self._wanted.get(number, (0, 0))
+                if vk and user32.RegisterHotKey(None, number, mods | MOD_NOREPEAT, vk):
+                    registered.add(number)
+                self._results[number] = number in registered or not vk
                 self._answered.set()
-        if registered:
-            user32.UnregisterHotKey(None, 1)
+        for number in registered:
+            user32.UnregisterHotKey(None, number)
 
-    def set(self, mods: int, vk: int) -> bool:
-        """Switches to a new shortcut (vk 0 = none). False if another program already uses it."""
+    def set(self, mods: int, vk: int, number: int = 1) -> bool:
+        """Switches shortcut `number` to new keys (vk 0 = none). False if another program already uses them."""
         self._answered.clear()
-        self._wanted = (mods, vk)
-        user32.PostThreadMessageW(self._thread_id, self._SET, 0, 0)
-        return self._answered.wait(3) and self._result
+        self._wanted[number] = (mods, vk)
+        user32.PostThreadMessageW(self._thread_id, self._SET, number, 0)
+        return self._answered.wait(3) and self._results.get(number, False)
 
     def stop(self):
         user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)

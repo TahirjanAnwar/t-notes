@@ -1,0 +1,370 @@
+"""Checks draw mode (draw.py) without touching the real screen: a hidden draw window on a made-up screen, worked
+with made-up mouse and key events. It checks the tools, undo and redo, the eraser, the boards, the laser, pasting,
+moving, resizing and deleting pictures, copy, save and what is remembered for next time. It also leaves pictures of
+the tool bar (English and Uyghur) and of a drawing in test-output\\draw, to look at.
+
+    .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR]
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+OUT = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "test-output" / "draw").resolve()
+os.environ["T_NOTES_HOME"] = str(OUT / "home")       # tnotes is only imported for its look and texts
+
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QUrl, Qt  # noqa: E402
+from PySide6.QtGui import (QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QImage,  # noqa: E402
+                           QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QWheelEvent)
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+import draw  # noqa: E402
+import tnotes  # noqa: E402
+
+W, H = 1600, 900
+LEFT, RIGHT, NONE = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton, Qt.MouseButton.NoButton
+results: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> bool:
+    results.append((name, ok, detail))
+    print(("PASS  " if ok else "FAIL  ") + name + (f"  ({detail})" if detail else ""), flush=True)
+    return ok
+
+
+class Settings:
+    def __init__(self):
+        self.data: dict = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value) -> None:
+        self.data[key] = value
+
+
+class Host:
+    """What T-Notes gives draw mode: texts, fonts, settings, the pictures folder and the log."""
+
+    def __init__(self, lang: str):
+        locales = tnotes.load_locales()
+        self.strings = {**locales["en"], **locales.get(lang, {})}
+        self.fonts = tnotes.Fonts()
+        self.settings = Settings()
+        self.logged: list[str] = []
+
+    def t(self, name: str, /, **args) -> str:
+        text = self.strings.get(name, name)
+        for key, value in args.items():
+            text = text.replace("{" + key + "}", str(value))
+        return text
+
+    def text_font(self, text: str, size: float):
+        return self.fonts.text(text, size)
+
+    def pictures_folder(self) -> Path:
+        return OUT / "saved"
+
+    def log(self, text: str) -> None:
+        self.logged.append(text)
+
+
+def desktop() -> QImage:
+    """A made-up screen: a dark wallpaper with the T-Notes window on it."""
+    image = QImage(W, H, QImage.Format.Format_RGB32)
+    p = QPainter(image)
+    gradient = QLinearGradient(0, 0, W, H)
+    gradient.setColorAt(0, QColor("#16324f"))
+    gradient.setColorAt(1, QColor("#3b1d4f"))
+    p.fillRect(image.rect(), gradient)
+    window = QImage(str(ROOT / "docs" / "screenshot-en.png"))
+    if not window.isNull():
+        window = window.scaledToWidth(1180, Qt.TransformationMode.SmoothTransformation)
+        p.drawImage(QPoint((W - window.width()) // 2, (H - window.height()) // 2 + 20), window)
+    p.end()
+    return image
+
+
+def settle(app: QApplication, seconds: float = 0.0) -> None:
+    end = time.monotonic() + seconds
+    while True:
+        app.processEvents()
+        if time.monotonic() >= end:
+            return
+        time.sleep(0.01)
+
+
+def mouse(w, kind, point, button, buttons, mods=Qt.KeyboardModifier.NoModifier) -> None:
+    QApplication.sendEvent(w, QMouseEvent(kind, QPointF(*point), QPointF(*point), button, buttons, mods))
+
+
+def drag(w, points, button=LEFT, mods=Qt.KeyboardModifier.NoModifier) -> None:
+    mouse(w, QEvent.Type.MouseButtonPress, points[0], button, button, mods)
+    for point in points[1:]:
+        mouse(w, QEvent.Type.MouseMove, point, NONE, button, mods)
+    mouse(w, QEvent.Type.MouseButtonRelease, points[-1], button, NONE, mods)
+
+
+def line(start, end, steps: int = 12) -> list[tuple[float, float]]:
+    return [(start[0] + (end[0] - start[0]) * i / steps, start[1] + (end[1] - start[1]) * i / steps)
+            for i in range(steps + 1)]
+
+
+def key(w, qt_key, text: str = "", mods=Qt.KeyboardModifier.NoModifier) -> None:
+    QApplication.sendEvent(w, QKeyEvent(QEvent.Type.KeyPress, qt_key, mods, text))
+
+
+def wheel(w, steps: int) -> None:
+    QApplication.sendEvent(w, QWheelEvent(QPointF(800, 450), QPointF(800, 450), QPoint(0, 0), QPoint(0, 120 * steps),
+                                          NONE, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+
+
+def items(w, page: str = "") -> list[str]:
+    return w.state()["items"][page or w.page.name]
+
+
+def open_window(host: Host, app: QApplication) -> draw.DrawWindow:
+    w = draw.DrawWindow(None, desktop(), host, QRect(0, 0, W, H))
+    w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    w.open(hint=True)
+    settle(app)
+    return w
+
+
+def main() -> int:
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    OUT.mkdir(parents=True)
+    app = QApplication(sys.argv)
+    tnotes.apply_palette(app)
+    app.setStyleSheet(tnotes.STYLE)
+    host = Host("en")
+    app.setFont(host.fonts.ui("en"))
+    w = open_window(host, app)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    shift = Qt.KeyboardModifier.ShiftModifier
+
+    check("it covers the whole (made-up) screen", w.state()["geometry"] == [0, 0, W, H], str(w.state()["geometry"]))
+    check("the first time it shows a hint", "Esc" in w.state()["toast"], w.state()["toast"])
+    bar = w.state()["bar"]
+    check("the tool bar sits at the top in the middle", bar[1] == 14 and abs(bar[0] + bar[2] / 2 - W / 2) <= 1,
+          str(bar))
+    check("it starts with the red pen", (w.tool, w.colour) == ("pen", "red"))
+
+    # lines and shapes
+    drag(w, line((200, 300), (420, 360)))
+    check("dragging draws a pen line", items(w) == ["pen"], str(items(w)))
+    check("the hint goes away when drawing starts", w.state()["toast"] == "")
+    key(w, Qt.Key.Key_A, "a")
+    key(w, Qt.Key.Key_4, "4")
+    check("A picks the arrow, 4 the blue colour", (w.tool, w.colour) == ("arrow", "blue"), f"{w.tool} {w.colour}")
+    drag(w, line((240, 520), (520, 430)))
+    check("dragging with the arrow draws an arrow", items(w) == ["pen", "arrow"], str(items(w)))
+    key(w, Qt.Key.Key_R, "r")
+    drag(w, line((700, 200), (900, 260)), mods=shift)
+    box = w.page.items[-1]
+    rect = box.path.boundingRect()
+    check("Shift makes a box square", box.kind == "box" and abs(rect.width() - rect.height()) < 0.5,
+          f"{rect.width():.1f} x {rect.height():.1f}")
+    key(w, Qt.Key.Key_C, "c")
+    drag(w, line((1000, 560), (1180, 660)))
+    key(w, Qt.Key.Key_H, "h")
+    key(w, Qt.Key.Key_2, "2")
+    drag(w, line((300, 700), (700, 705)))
+    check("C draws a circle, H highlights", items(w)[-2:] == ["circle", "marker"], str(items(w)))
+    key(w, Qt.Key.Key_R, "r")
+    drag(w, [(50, 50), (51, 51)])
+    check("a click with the box tool adds nothing", len(items(w)) == 5, str(items(w)))
+    key(w, Qt.Key.Key_P, "p")
+    drag(w, [(80, 820)])
+    check("a click with the pen makes a dot", items(w)[-1] == "pen" and len(items(w)) == 6, str(items(w)))
+    w.grab().save(str(OUT / "drawing.png"))
+
+    # undo, redo, the eraser
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("Ctrl+Z takes the dot away", len(items(w)) == 5, str(items(w)))
+    key(w, Qt.Key.Key_Y, "", ctrl)
+    check("Ctrl+Y brings it back", len(items(w)) == 6)
+    key(w, Qt.Key.Key_E, "e")
+    drag(w, line((300, 250), (300, 420)))
+    check("the eraser rubs out only the line it touches", items(w) == ["arrow", "box", "circle", "marker", "pen"],
+          str(items(w)))
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("Ctrl+Z brings the rubbed-out line back", items(w)[0] == "pen" and len(items(w)) == 6)
+    key(w, Qt.Key.Key_P, "p")
+    drag(w, line((1090, 500), (1090, 720)), button=RIGHT)
+    check("the right mouse button rubs out too", "circle" not in items(w) and w.tool == "pen", str(items(w)))
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    key(w, Qt.Key.Key_Delete)
+    check("Delete with no picture chosen clears the page", items(w) == [])
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("... and Ctrl+Z brings it all back", len(items(w)) == 6, str(items(w)))
+
+    # sizes
+    before = w.sizes["line"]
+    wheel(w, 2)
+    check("the mouse wheel makes the line thicker", w.sizes["line"] > before, f"{before} -> {w.sizes['line']:.2f}")
+    wheel(w, 40)
+    check("... up to a limit", w.sizes["line"] == draw.SIZES["line"][2])
+    wheel(w, -60)
+    check("... and thinner down to a limit", w.sizes["line"] == draw.SIZES["line"][1])
+    wheel(w, 4)
+
+    # boards
+    key(w, Qt.Key.Key_W, "w")
+    check("W shows the white board, with its own empty page", w.page.name == "white" and items(w) == [])
+    drag(w, line((400, 400), (800, 420)))
+    key(w, Qt.Key.Key_W, "w")
+    check("W again goes back to the screen and its drawing",
+          w.page.name == "screen" and len(items(w)) == 6 and items(w, "white") == ["pen"])
+    key(w, Qt.Key.Key_6, "6")
+    key(w, Qt.Key.Key_K, "k")
+    check("K shows the black board, and the black pen turns white there",
+          w.page.name == "black" and w.colour == "white",
+          f"{w.page.name} {w.colour}")
+    drag(w, line((300, 300), (900, 500)))
+    w.grab().save(str(OUT / "black-board.png"))
+    key(w, Qt.Key.Key_K, "k")
+    key(w, Qt.Key.Key_1, "1")
+
+    # the laser
+    key(w, Qt.Key.Key_L, "l")
+    mouse(w, QEvent.Type.MouseButtonPress, (500, 500), LEFT, LEFT)
+    for point in line((500, 500), (900, 600), 20):
+        mouse(w, QEvent.Type.MouseMove, point, NONE, LEFT)
+    settle(app, 0.05)
+    check("the laser draws a line", w.state()["laser"] > 10, str(w.state()["laser"]))
+    w.grab().save(str(OUT / "laser.png"))
+    mouse(w, QEvent.Type.MouseButtonRelease, (900, 600), LEFT, NONE)
+    check("... that isn't kept", len(items(w)) == 6)
+    settle(app, draw.LASER_FADE + 0.3)
+    check("... and fades away", w.state()["laser"] == 0 and not w.laser_timer.isActive(), str(w.state()["laser"]))
+
+    # pictures
+    picture = QImage(400, 300, QImage.Format.Format_RGB32)
+    picture.fill(QColor("#2d7d46"))
+    QGuiApplication.clipboard().setImage(picture)
+    settle(app)
+    key(w, Qt.Key.Key_V, "", ctrl)
+    state = w.state()
+    check("Ctrl+V pastes the copied picture in the middle, chosen, with the move tool",
+          state["pictures"] == [[600.0, 300.0, 400.0, 300.0]] and state["selected"] == state["pictures"][0]
+          and w.tool == "move", f"{state['pictures']} {state['selected']} {w.tool}")
+    drag(w, line((800, 450), (900, 500)))
+    check("dragging moves it", w.state()["pictures"] == [[700.0, 350.0, 400.0, 300.0]], str(w.state()["pictures"]))
+    drag(w, line((1100, 650), (1300, 700)))
+    x, y, width, height = w.state()["pictures"][0]
+    check("a corner resizes it, keeping its shape and the other corner",
+          (x, y) == (700.0, 350.0) and abs(width / height - 4 / 3) < 0.01 and width > 400, f"{x} {y} {width} {height}")
+    key(w, Qt.Key.Key_P, "p")
+    drag(w, line((750, 400), (1000, 600)))
+    check("the pen draws over the picture", items(w)[-2:] == ["picture", "pen"], str(items(w)))
+    w.grab().save(str(OUT / "picture.png"))
+    key(w, Qt.Key.Key_M, "m")
+    drag(w, [(720, 380)])
+    check("a click with the move tool chooses a picture", w.state()["selected"] is not None)
+    key(w, Qt.Key.Key_Delete)
+    check("Delete removes the chosen picture only", "picture" not in items(w) and items(w)[-1] == "pen", str(items(w)))
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("... and Ctrl+Z brings it back", "picture" in items(w))
+    file_picture = OUT / "drop.png"
+    picture.save(str(file_picture))
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(file_picture))])
+    QApplication.sendEvent(w, QDragEnterEvent(QPoint(300, 250), Qt.DropAction.CopyAction, mime, LEFT,
+                                              Qt.KeyboardModifier.NoModifier))
+    QApplication.sendEvent(w, QDropEvent(QPointF(300, 250), Qt.DropAction.CopyAction, mime, LEFT,
+                                         Qt.KeyboardModifier.NoModifier))
+    check("a picture file dropped on it lands where it was dropped",
+          w.state()["pictures"][-1] == [100.0, 100.0, 400.0, 300.0], str(w.state()["pictures"]))
+    QGuiApplication.clipboard().setText("just text")
+    settle(app)
+    key(w, Qt.Key.Key_V, "", ctrl)
+    check("Ctrl+V with no picture says so", "no picture" in w.state()["toast"], w.state()["toast"])
+
+    # copy and save
+    key(w, Qt.Key.Key_C, "", ctrl)
+    settle(app)
+    copied = QGuiApplication.clipboard().image()
+    check("Ctrl+C copies the whole page as one picture", copied.width() == W and copied.height() == H,
+          f"{copied.width()} x {copied.height()}")
+    key(w, Qt.Key.Key_S, "", ctrl)
+    saved = w.state()["saved"]
+    check("Ctrl+S saves it as a PNG in the pictures folder",
+          len(saved) == 1 and Path(saved[0]).parent == OUT / "saved" and QImage(saved[0]).size() == copied.size(),
+          str(saved))
+    check("... and says where", "Saved" in w.state()["toast"], w.state()["toast"])
+
+    # Esc and what is remembered
+    finished = []
+    w.finished.connect(lambda: finished.append(True))
+    key(w, Qt.Key.Key_M, "m")
+    drag(w, [(720, 380)])
+    key(w, Qt.Key.Key_Escape)
+    check("the first Esc only lets go of the chosen picture", not finished and w.state()["selected"] is None)
+    key(w, Qt.Key.Key_P, "p")
+    key(w, Qt.Key.Key_3, "3")
+    key(w, Qt.Key.Key_Escape)
+    settle(app)
+    check("the next Esc ends draw mode", finished == [True])
+    prefs = host.settings.get("draw")
+    check("the tool, colour and sizes are remembered", prefs.get("tool") == "pen" and prefs.get("colour") == "green"
+          and prefs.get("line") == round(w.sizes["line"], 1), str(prefs))
+    again = open_window(host, app)
+    check("the next draw mode starts with them, and without the old drawing",
+          (again.tool, again.colour) == ("pen", "green") and all(not v for v in again.state()["items"].values()),
+          f"{again.tool} {again.colour}")
+    again.finish()
+
+    # speed: many lines
+    w = open_window(host, app)
+    for n in range(300):
+        y = 80 + n * 2.5
+        drag(w, line((100, y), (1500, y + 10), 30))
+    started = time.perf_counter()
+    w.rebuild()
+    w.repaint()
+    redraw = time.perf_counter() - started
+    check("drawing 300 long lines again takes little time", redraw < 0.5, f"{redraw * 1000:.0f} ms")
+    key(w, Qt.Key.Key_E, "e")
+    started = time.perf_counter()
+    drag(w, line((800, 60), (820, 900), 40))
+    erase = time.perf_counter() - started
+    check("rubbing through 300 lines is quick", erase < 1.5 and len(items(w)) == 0, f"{erase * 1000:.0f} ms, "
+          f"{len(items(w))} left")
+    w.finish()
+
+    # pictures of the tool bar in English and Uyghur (right to left)
+    for lang in ("en", "ug"):
+        host = Host(lang)
+        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if lang in tnotes.RTL_LANGUAGES
+                               else Qt.LayoutDirection.LeftToRight)
+        app.setFont(host.fonts.ui(lang))
+        w = open_window(host, app)
+        w.bar.grab().save(str(OUT / f"toolbar-{lang}.png"))
+        missing = [name for name in [f"draw_{n}" for n in list(draw.COLOURS) + list(draw.TOOLS)]
+                   + ["draw_undo", "draw_clear", "draw_white_board", "draw_black_board", "draw_paste", "draw_copy",
+                      "draw_save", "draw_close", "draw_hint", "draw_grip", "draw_copied", "draw_saved",
+                      "draw_save_failed", "draw_no_picture"]
+                   if name not in tnotes.load_locales().get(lang, {})]
+        check(f"every draw mode text is there in {lang}", not missing, ", ".join(missing))
+        w.finish()
+    for lang in ("ug", "tr", "ar", "nl"):
+        missing = [name for name in tnotes.load_locales()["en"] if name not in tnotes.load_locales().get(lang, {})]
+        check(f"every text is there in {lang}", not missing, ", ".join(missing))
+
+    failed = [name for name, ok, _ in results if not ok]
+    print()
+    print("ALL PASSED" if not failed else f"{len(failed)} FAILED: {', '.join(failed)}")
+    print(f"Pictures: {OUT}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

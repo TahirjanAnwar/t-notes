@@ -1,0 +1,1150 @@
+"""Draw mode for T-Notes: draw on the screen, or on a white or black board, to show and explain something.
+
+T-Notes opens it with Ctrl+Alt+D, the pen button or the menu. It covers the screen under the mouse with a picture of
+that screen, so a line never clicks anything underneath, and the drawing shows in screen sharing (Zoom, Teams, Meet)
+and in recordings like any other window.
+  - pens in six colours, a highlighter, a laser pointer whose line fades away, arrows, boxes, circles, an eraser
+    (also: drag with the right mouse button); the mouse wheel makes lines thicker or thinner
+  - W and K switch to a white or black board and back; each keeps its own drawing until draw mode ends
+  - Ctrl+V pastes a picture (a screenshot made with Win+Shift+S, a copied picture, copied picture files), and picture
+    files can be dragged in. The move tool moves them, a corner resizes them, Delete removes the chosen one.
+  - Ctrl+C copies the page as one picture, Ctrl+S saves it as a PNG; Ctrl+Z undoes; Esc ends draw mode
+It knows nothing else about T-Notes: the app (the host) gives it its texts, fonts, settings and the folder for
+saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log().
+"""
+from __future__ import annotations
+
+import functools
+import math
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, QSizeF, QTimer, Qt, Signal
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QPainter,
+                           QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QRadialGradient)
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
+
+COLOURS = {"red": "#ff3b30", "yellow": "#ffcc00", "green": "#34c759", "blue": "#0a84ff", "white": "#ffffff",
+           "black": "#16171c"}                                    # keys 1 to 6
+TOOLS = {"pen": "P", "marker": "H", "laser": "L", "arrow": "A", "box": "R", "circle": "C", "eraser": "E",
+         "move": "M"}                                             # the key of each tool
+SHAPES = ("arrow", "box", "circle")
+REMEMBERED_TOOLS = ("pen", "marker", "laser", "arrow", "box", "circle")   # the next draw mode starts with these
+BOARDS = {"white": "#ffffff", "black": "#1b1c22"}                 # the black board in T-Notes' own dark colour
+SIZES = {"line": (4.0, 1.5, 40.0), "marker": (24.0, 8.0, 90.0), "eraser": (32.0, 10.0, 160.0)}   # start, min, max
+MARKER_ALPHA = 0.5
+LASER_FADE = 0.9                  # seconds a laser line stays
+UNDO_LIMIT = 200
+HANDLE = 6                        # half the size of the squares on a chosen picture's corners
+GREY, WHITE, BLUE = "#c9cbd3", "#ffffff", "#0099ff"
+GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
+GLYPHS = {"pen": "", "marker": "", "arrow": "", "box": "", "circle": "",
+          "eraser": "", "move": "", "undo": "", "clear": "", "paste": "",
+          "copy": "", "save": "", "close": ""}
+VK_ADD, VK_SUBTRACT, VK_OEM_PLUS, VK_OEM_MINUS = 0x6B, 0x6D, 0xBB, 0xBD
+
+
+# ---------------------------------------------------------------- icons and cursors
+
+@functools.lru_cache(maxsize=None)
+def glyph_family() -> str:
+    families = set(QFontDatabase.families())
+    return next((f for f in GLYPH_FAMILIES if f in families), "")
+
+
+def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
+    """One toolbar icon: a glyph of the Windows icon font, a colour, the laser dot or a board, on a 20 x 20 grid."""
+    pixmap = QPixmap(px, px)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    s = px / 20.0
+    if name in COLOURS:
+        if ring:
+            p.setPen(QPen(QColor(WHITE), 1.6 * s))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QRectF(1.2 * s, 1.2 * s, 17.6 * s, 17.6 * s))
+        p.setPen(QPen(QColor("#6d707b"), max(1.0, 0.8 * s)))        # the black one shows on the dark bar too
+        p.setBrush(QColor(COLOURS[name]))
+        inset = 4.0 if ring else 3.0
+        p.drawEllipse(QRectF(inset * s, inset * s, (20 - 2 * inset) * s, (20 - 2 * inset) * s))
+    elif name == "laser":
+        glow = QRadialGradient(QPointF(10 * s, 10 * s), 9 * s)
+        glow.setColorAt(0.0, QColor(255, 235, 235))
+        glow.setColorAt(0.3, QColor(255, 55, 55))
+        glow.setColorAt(0.65, QColor(255, 40, 40, 110))
+        glow.setColorAt(1.0, QColor(255, 40, 40, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(QRectF(1 * s, 1 * s, 18 * s, 18 * s))
+    elif name.startswith("board-"):
+        p.setPen(QPen(QColor("#8a8d99"), max(1.0, 0.9 * s)))
+        p.setBrush(QColor("#000000" if name == "board-black" else "#ffffff"))
+        p.drawRoundedRect(QRectF(3 * s, 3.5 * s, 14 * s, 13 * s), 2 * s, 2 * s)
+    else:
+        font = QFont(glyph_family())
+        font.setPixelSize(px if name != "arrow" else round(px * 0.9))
+        p.setFont(font)
+        p.setPen(QColor(colour))
+        if name == "arrow":                       # the arrow tool draws arrows at any angle: show one going up
+            p.translate(px / 2, px / 2)
+            p.rotate(-45)
+            p.translate(-px / 2, -px / 2)
+        p.drawText(QRectF(0, 0, px, px), Qt.AlignmentFlag.AlignCenter, GLYPHS[name])
+    p.end()
+    return pixmap
+
+
+@functools.lru_cache(maxsize=None)
+def tool_icon(name: str) -> QIcon:
+    """Grey, white under the mouse and when chosen; a colour gets a ring when chosen. Sizes for 100 to 200 %."""
+    icon = QIcon()
+    for px in (20, 25, 30, 40):
+        icon.addPixmap(icon_pixmap(name, px, GREY), QIcon.Mode.Normal, QIcon.State.Off)
+        icon.addPixmap(icon_pixmap(name, px, WHITE), QIcon.Mode.Active, QIcon.State.Off)
+        for mode in (QIcon.Mode.Normal, QIcon.Mode.Active):
+            icon.addPixmap(icon_pixmap(name, px, WHITE, ring=True), mode, QIcon.State.On)
+    return icon
+
+
+def cursor_pixmap(diameter: float, ratio: float) -> tuple[QPixmap, float]:
+    size = math.ceil(max(6.0, min(120.0, diameter)) + 6)
+    pixmap = QPixmap(round(size * ratio), round(size * ratio))
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    return pixmap, size / 2
+
+
+def dot_cursor(diameter: float, colour: QColor, ratio: float) -> QCursor:
+    """The pen's tip: a dot as big as the line, with a light and a dark edge so it shows on any background."""
+    pixmap, centre = cursor_pixmap(diameter, ratio)
+    radius = max(6.0, min(120.0, diameter)) / 2
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(255, 255, 255, 220), 1.0))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QPointF(centre, centre), radius + 1.5, radius + 1.5)
+    p.setPen(QPen(QColor(0, 0, 0, 170), 1.0))
+    p.setBrush(colour)
+    p.drawEllipse(QPointF(centre, centre), radius, radius)
+    p.end()
+    return QCursor(pixmap)                        # the hot spot is the middle
+
+
+def ring_cursor(diameter: float, ratio: float) -> QCursor:
+    """The eraser: a ring as big as what it rubs out."""
+    pixmap, centre = cursor_pixmap(diameter, ratio)
+    radius = max(6.0, min(120.0, diameter)) / 2
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(255, 255, 255, 60))
+    p.setPen(QPen(QColor(0, 0, 0, 200), 2.5))
+    p.drawEllipse(QPointF(centre, centre), radius, radius)
+    p.setPen(QPen(QColor(255, 255, 255, 240), 1.2))
+    p.drawEllipse(QPointF(centre, centre), radius, radius)
+    p.end()
+    return QCursor(pixmap)
+
+
+def laser_cursor(ratio: float) -> QCursor:
+    pixmap, centre = cursor_pixmap(20, ratio)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    glow = QRadialGradient(QPointF(centre, centre), 12)
+    glow.setColorAt(0.0, QColor(255, 240, 240))
+    glow.setColorAt(0.28, QColor(255, 50, 50))
+    glow.setColorAt(0.6, QColor(255, 40, 40, 120))
+    glow.setColorAt(1.0, QColor(255, 40, 40, 0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(glow)
+    p.drawEllipse(QPointF(centre, centre), 12, 12)
+    p.end()
+    return QCursor(pixmap)
+
+
+# ---------------------------------------------------------------- what is drawn
+
+def smooth_path(points: list[QPointF]) -> QPainterPath:
+    """A soft line through the mouse positions: curves from the middle of one step to the middle of the next."""
+    path = QPainterPath(points[0])
+    if len(points) == 1:
+        path.lineTo(points[0] + QPointF(0.01, 0))          # a click makes a dot
+        return path
+    for i in range(1, len(points) - 1):
+        path.quadTo(points[i], (points[i] + points[i + 1]) * 0.5)
+    path.lineTo(points[-1])
+    return path
+
+
+def stroke_shape(kind: str, points: list[QPointF], width: float) -> tuple[QPainterPath, QPolygonF | None]:
+    """The line to draw, and for an arrow the head (a filled triangle)."""
+    if kind in ("pen", "marker"):
+        return smooth_path(points), None
+    start, end = points[0], points[-1]
+    path = QPainterPath()
+    if kind == "box":
+        path.addRect(QRectF(start, end).normalized())
+        return path, None
+    if kind == "circle":
+        path.addEllipse(QRectF(start, end).normalized())
+        return path, None
+    dx, dy = end.x() - start.x(), end.y() - start.y()
+    length = math.hypot(dx, dy)
+    path.moveTo(start)
+    if length < 1:
+        path.lineTo(end + QPointF(0.01, 0))
+        return path, None
+    ux, uy = dx / length, dy / length
+    head = min(max(12.0, width * 3.5), length * 0.6)
+    half = head * 0.55
+    base = QPointF(end.x() - ux * head, end.y() - uy * head)
+    path.lineTo(QPointF(base.x() + ux * head * 0.3, base.y() + uy * head * 0.3))   # ends inside the head
+    return path, QPolygonF([end, QPointF(base.x() - uy * half, base.y() + ux * half),
+                            QPointF(base.x() + uy * half, base.y() - ux * half)])
+
+
+def constrained(kind: str, start: QPointF, end: QPointF) -> QPointF:
+    """With Shift: a square or a round circle, or an arrow at a multiple of 45 degrees."""
+    dx, dy = end.x() - start.x(), end.y() - start.y()
+    if kind == "arrow":
+        length = math.hypot(dx, dy)
+        angle = round(math.atan2(dy, dx) / (math.pi / 4)) * (math.pi / 4)
+        return QPointF(start.x() + math.cos(angle) * length, start.y() + math.sin(angle) * length)
+    side = max(abs(dx), abs(dy))
+    return QPointF(start.x() + math.copysign(side, dx or 1), start.y() + math.copysign(side, dy or 1))
+
+
+def paint_line(p: QPainter, kind: str, colour: QColor, width: float, path: QPainterPath,
+               head: QPolygonF | None) -> None:
+    colour = QColor(colour)
+    if kind == "marker":
+        colour.setAlphaF(MARKER_ALPHA)            # one path is filled once: where it crosses itself it stays light
+    p.setPen(QPen(colour, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(path)
+    if head is not None:
+        p.setPen(QPen(colour, max(1.0, width * 0.6), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(colour)
+        p.drawPolygon(head)
+
+
+class Stroke:
+    """A finished line or shape: kind is pen, marker, arrow, box or circle."""
+    __slots__ = ("kind", "colour", "width", "points", "path", "head", "bounds", "_outline", "_outline_for")
+
+    def __init__(self, kind: str, colour: QColor, width: float, points: list[QPointF]):
+        self.kind, self.colour, self.width, self.points = kind, QColor(colour), width, points
+        self.path, self.head = stroke_shape(kind, points, width)
+        margin = width / 2 + 2
+        self.bounds = self.path.controlPointRect().adjusted(-margin, -margin, margin, margin)
+        if self.head is not None:
+            self.bounds = self.bounds.united(self.head.boundingRect().adjusted(-margin, -margin, margin, margin))
+        self._outline: QPainterPath | None = None
+        self._outline_for = -1.0
+
+    def paint(self, p: QPainter) -> None:
+        paint_line(p, self.kind, self.colour, self.width, self.path, self.head)
+
+    def touches(self, point: QPointF, radius: float) -> bool:
+        """True when the eraser, a circle around point, touches this line."""
+        if not self.bounds.adjusted(-radius, -radius, radius, radius).contains(point):
+            return False
+        if self.head is not None and self.head.containsPoint(point, Qt.FillRule.OddEvenFill):
+            return True
+        if self._outline is None or self._outline_for != radius:
+            stroker = QPainterPathStroker()
+            stroker.setWidth(self.width + 2 * radius)
+            stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+            stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            self._outline = stroker.createStroke(self.path)
+            self._outline_for = radius
+        return self._outline.contains(point)
+
+
+class Picture:
+    """A pasted picture: the image and where it is on the screen (in screen points)."""
+    __slots__ = ("image", "rect")
+
+    def __init__(self, image: QImage, rect: QRectF):
+        self.image, self.rect = image, QRectF(rect)
+
+    def paint(self, p: QPainter) -> None:
+        p.drawImage(self.rect, self.image)
+
+
+class Page:
+    """The screen or a board: its background, what is drawn on it, and its own undo."""
+
+    def __init__(self, name: str, background: QImage | QColor):
+        self.name = name
+        self.background = background
+        self.items: list[Stroke | Picture] = []
+        self.undo: list[list] = []
+        self.redo: list[list] = []
+
+    def snapshot(self) -> list:
+        return [(item, QRectF(item.rect) if isinstance(item, Picture) else None) for item in self.items]
+
+    def restore(self, snapshot: list) -> None:
+        self.items = [item for item, _ in snapshot]
+        for item, rect in snapshot:
+            if rect is not None:
+                item.rect = QRectF(rect)
+
+    def remember(self) -> None:
+        """Called before every change, so Ctrl+Z can bring the page back."""
+        self.undo.append(self.snapshot())
+        del self.undo[:-UNDO_LIMIT]
+        self.redo.clear()
+
+
+def corners(rect: QRectF) -> list[QPointF]:
+    return [rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()]
+
+
+def pictures_from(mime) -> list[QImage]:
+    """The pictures in a copy or a drop: picture files (from Explorer), or a picture itself (a screenshot)."""
+    if mime is None:
+        return []
+    images = []
+    if mime.hasUrls():
+        for url in mime.urls()[:20]:
+            if url.isLocalFile():
+                image = QImage(url.toLocalFile())
+                if not image.isNull():
+                    images.append(image)
+    if not images and mime.hasImage():
+        data = mime.imageData()
+        if isinstance(data, QPixmap):
+            data = data.toImage()
+        if isinstance(data, QImage) and not data.isNull():
+            images.append(data)
+    return images
+
+
+def key_letter(event) -> str:
+    """The letter or digit of a key, also with a Uyghur or Arabic keyboard layout: Windows' own key code is the
+    Latin letter of that key there."""
+    vk = event.nativeVirtualKey()
+    if 0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39:
+        return chr(vk)
+    if 0x61 <= vk <= 0x69:                        # the number pad
+        return chr(vk - 0x30)
+    key = event.key()
+    key = key.value if hasattr(key, "value") else int(key)
+    if 0x41 <= key <= 0x5A or 0x30 <= key <= 0x39:
+        return chr(key)
+    return ""
+
+
+def short_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+# ---------------------------------------------------------------- the tool bar
+
+class Toolbar(QFrame):
+    """The bar at the top: colours, tools, undo and clear, the boards, pictures, close. Its edges move it."""
+
+    def __init__(self, canvas: "DrawWindow"):
+        super().__init__(canvas)
+        self.canvas = canvas
+        self.moved = False
+        self._grab: QPointF | None = None
+        self.setObjectName("drawBar")
+        self.setStyleSheet("QFrame#drawBar { background: #1b1c22; border: 1px solid #3a3b45; border-radius: 12px; }"
+                           "QFrame#drawLine { background: #3a3b45; border: none; }")
+        self.setCursor(Qt.CursorShape.SizeAllCursor)          # everything between the buttons moves the bar
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 5, 10, 5)
+        row.setSpacing(1)
+        self.grip = QLabel()
+        self.grip.setPixmap(self._grip_pixmap())
+        row.addWidget(self.grip)
+        row.addSpacing(6)
+
+        self.colours: dict[str, QToolButton] = {}
+        group = QButtonGroup(self)
+        for name in COLOURS:
+            button = self._button(name, checkable=True, row=row)
+            button.clicked.connect(lambda checked=False, n=name: canvas.set_colour(n))
+            group.addButton(button)
+            self.colours[name] = button
+        self._line(row)
+        self.tools: dict[str, QToolButton] = {}
+        group = QButtonGroup(self)
+        for name in TOOLS:
+            button = self._button(name, checkable=True, row=row)
+            button.clicked.connect(lambda checked=False, n=name: canvas.set_tool(n))
+            group.addButton(button)
+            self.tools[name] = button
+        self._line(row)
+        self.undo = self._button("undo", row=row)
+        self.undo.clicked.connect(canvas.undo)
+        self.clear = self._button("clear", row=row)
+        self.clear.clicked.connect(canvas.clear)
+        self._line(row)
+        self.boards: dict[str, QToolButton] = {}
+        for name in BOARDS:
+            button = self._button(f"board-{name}", checkable=True, row=row)
+            button.clicked.connect(lambda checked=False, n=name: canvas.show_page(n))
+            self.boards[name] = button
+        self._line(row)
+        self.paste = self._button("paste", row=row)
+        self.paste.clicked.connect(canvas.paste)
+        self.copy = self._button("copy", row=row)
+        self.copy.clicked.connect(canvas.copy)
+        self.save = self._button("save", row=row)
+        self.save.clicked.connect(canvas.save)
+        self._line(row)
+        self.close_button = self._button("close", row=row)
+        self.close_button.clicked.connect(canvas.finish)
+
+    def _button(self, name: str, checkable: bool = False, row: QHBoxLayout | None = None) -> QToolButton:
+        button = QToolButton(self)
+        button.setIcon(tool_icon(name))
+        button.setIconSize(QSize(20, 20))
+        button.setFixedSize(34, 34)
+        button.setAutoRaise(True)
+        button.setCheckable(checkable)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)           # the keys stay with the drawing
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        if row is not None:
+            row.addWidget(button)
+        return button
+
+    def _line(self, row: QHBoxLayout) -> None:
+        line = QFrame(self)
+        line.setObjectName("drawLine")
+        line.setFixedSize(1, 22)
+        row.addSpacing(5)
+        row.addWidget(line)
+        row.addSpacing(5)
+
+    @staticmethod
+    def _grip_pixmap() -> QPixmap:
+        pixmap = QPixmap(8, 18)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pixmap)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#6d707b"))
+        for x in (2, 6):
+            for y in (3, 9, 15):
+                p.drawEllipse(QPointF(x, y), 1.3, 1.3)
+        p.end()
+        return pixmap
+
+    def retranslate(self) -> None:
+        t = self.canvas.host.t
+        for number, (name, button) in enumerate(self.colours.items(), 1):
+            button.setToolTip(f"{t('draw_' + name)}  ({number})")
+        for name, button in self.tools.items():
+            button.setToolTip(f"{t('draw_' + name)}  ({TOOLS[name]})")
+        tips = [(self.undo, "draw_undo", "Ctrl+Z"), (self.clear, "draw_clear", "Delete"),
+                (self.boards["white"], "draw_white_board", "W"), (self.boards["black"], "draw_black_board", "K"),
+                (self.paste, "draw_paste", "Ctrl+V"), (self.copy, "draw_copy", "Ctrl+C"),
+                (self.save, "draw_save", "Ctrl+S"), (self.close_button, "draw_close", "Esc")]
+        for button, name, key in tips:
+            button.setToolTip(f"{t(name)}  ({key})")
+        self.setToolTip(t("draw_grip"))
+
+    def sync(self) -> None:
+        """Shows what is chosen: the colour, the tool and the board."""
+        c = self.canvas
+        self.colours[c.colour].setChecked(True)
+        self.tools[c.tool].setChecked(True)
+        for name, button in self.boards.items():
+            button.setChecked(c.page.name == name)
+        self.undo.setEnabled(bool(c.page.undo))
+        self.clear.setEnabled(bool(c.page.items))
+
+    def place(self) -> None:
+        """At the top in the middle, or where it was moved to (but never off the screen)."""
+        self.adjustSize()
+        parent = self.parentWidget()
+        if self.moved:
+            x, y = self.x(), self.y()
+        else:
+            x, y = (parent.width() - self.width()) // 2, 14
+        self.move(max(0, min(x, parent.width() - self.width())), max(0, min(y, parent.height() - self.height())))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._grab = event.position()
+
+    def mouseMoveEvent(self, event):
+        if self._grab is not None:
+            self.moved = True
+            self.move(self.pos() + (event.position() - self._grab).toPoint())
+            self.place()
+
+    def mouseReleaseEvent(self, event):
+        self._grab = None
+
+
+# ---------------------------------------------------------------- the screen to draw on
+
+class DrawWindow(QWidget):
+    """The whole screen to draw on: a picture of the screen (or a board), the drawing, and the tool bar."""
+    finished = Signal()
+
+    def __init__(self, screen, shot: QPixmap | QImage, host, area: QRect | None = None):
+        super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
+        self.host = host
+        self.setWindowTitle("T-Notes - draw")
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setMouseTracking(True)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        if screen is not None:
+            self.setScreen(screen)
+        self.area = QRect(area if area is not None else screen.geometry())
+
+        prefs = host.settings.get("draw")
+        prefs = prefs if isinstance(prefs, dict) else {}
+        self.tool = prefs.get("tool") if prefs.get("tool") in REMEMBERED_TOOLS else "pen"
+        self.colour = prefs.get("colour") if prefs.get("colour") in COLOURS else "red"
+        self.sizes: dict[str, float] = {}
+        for kind, (start, low, high) in SIZES.items():
+            value = prefs.get(kind)
+            self.sizes[kind] = min(high, max(low, float(value))) if isinstance(value, (int, float)) else start
+
+        image = shot.toImage() if isinstance(shot, QPixmap) else QImage(shot)
+        if image.isNull():                         # the screen couldn't be read (a locked screen): draw on black
+            image = QImage(self.area.size(), QImage.Format.Format_RGB32)
+            image.fill(QColor("#000000"))
+        if image.width() != self.area.width() and self.area.width() > 0:
+            image.setDevicePixelRatio(image.width() / self.area.width())    # the screen's real pixels
+        self.shot_ratio = image.devicePixelRatio()
+        self.pages = {"screen": Page("screen", image)}
+        for name, colour in BOARDS.items():
+            self.pages[name] = Page(name, QColor(colour))
+        self.page = self.pages["screen"]
+
+        self.layer: QImage | None = None           # the background and every finished line, ready to show
+        self.fast = False                          # quicker, rougher pictures while one is being dragged
+        self.current: tuple | None = None          # the line being drawn: kind, colour, width, points
+        self.erasing = False
+        self._erase_saved = False
+        self._last = QPointF()
+        self.trail: list[tuple[QPointF | None, float]] = []     # the laser line: points and when they were made
+        self._trail_rect = QRectF()
+        self.laser_down = False
+        self.selected: Picture | None = None
+        self.hovered: Picture | None = None
+        self.drag: tuple | None = None             # moving or resizing a picture: kind, corner, start, rect
+        self._drag_saved = False
+        self.saved: list[Path] = []
+        self._done = False
+
+        self.laser_timer = QTimer(self)
+        self.laser_timer.setInterval(16)
+        self.laser_timer.timeout.connect(self._laser_tick)
+        self.bar = Toolbar(self)
+        self.toast = QLabel(self)
+        self.toast.setObjectName("toast")
+        self.toast.setWordWrap(True)
+        self.toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.toast.hide()
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self.toast.hide)
+        self.bar.retranslate()
+        self.bar.sync()
+        self.setGeometry(self.area)
+
+    # ---- opening and closing
+    def open(self, hint: bool = False) -> None:
+        self.setGeometry(self.area)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.setFocus()
+        self.update_cursor()
+        if hint:
+            self.show_toast(self.host.t("draw_hint"), 9000)
+
+    def finish(self) -> None:
+        """Esc, the close button and the shortcut end draw mode. The drawing goes; the choices are remembered."""
+        if self._done:
+            return
+        self._done = True
+        self.laser_timer.stop()
+        prefs = self.host.settings.get("draw")
+        prefs = dict(prefs) if isinstance(prefs, dict) else {}
+        if self.tool in REMEMBERED_TOOLS:
+            prefs["tool"] = self.tool
+        prefs.update(colour=self.colour, **{kind: round(size, 1) for kind, size in self.sizes.items()})
+        self.host.settings.set("draw", prefs)
+        self.hide()
+        self.finished.emit()
+        self.deleteLater()
+
+    def closeEvent(self, event):                   # Alt+F4
+        event.accept()
+        self.finish()
+
+    # ---- painting
+    def rebuild(self) -> None:
+        """Draws everything again (after undo, erasing, moving a picture or another page)."""
+        self.layer = None
+        self.update()
+        self.bar.sync()
+
+    def render(self, page: Page, ratio: float) -> QImage:
+        size = self.size()
+        image = QImage(max(1, round(size.width() * ratio)), max(1, round(size.height() * ratio)),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(ratio)
+        if isinstance(page.background, QColor):
+            image.fill(page.background)
+        p = QPainter(image)
+        if isinstance(page.background, QImage):
+            p.drawImage(QRectF(0, 0, size.width(), size.height()), page.background)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not self.fast)
+        for item in page.items:
+            item.paint(p)
+        p.end()
+        return image
+
+    def picture(self) -> QImage:
+        """The page as one picture, at the screen's real resolution: what Copy and Save give."""
+        image = self.render(self.page, self.shot_ratio)
+        image.setDevicePixelRatio(1.0)
+        return image
+
+    def paintEvent(self, event):
+        ratio = self.devicePixelRatioF()
+        wanted = QSize(round(self.width() * ratio), round(self.height() * ratio))
+        if self.layer is None or self.layer.size() != wanted or self.layer.devicePixelRatio() != ratio:
+            self.layer = self.render(self.page, ratio)
+        p = QPainter(self)
+        p.drawImage(QPointF(0, 0), self.layer)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.current is not None:
+            kind, colour, width, points = self.current
+            paint_line(p, kind, colour, width, *stroke_shape(kind, points, width))
+        if self.tool == "move":
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            if self.hovered is not None and self.hovered is not self.selected:
+                p.setPen(QPen(QColor(BLUE), 1.5, Qt.PenStyle.DashLine))
+                p.drawRect(self.hovered.rect)
+            if self.selected is not None:
+                p.setPen(QPen(QColor(BLUE), 1.5))
+                p.drawRect(self.selected.rect)
+                p.setBrush(QColor(WHITE))
+                for corner in corners(self.selected.rect):
+                    p.drawRect(QRectF(corner.x() - HANDLE, corner.y() - HANDLE, 2 * HANDLE, 2 * HANDLE))
+        if self.trail:
+            self._paint_trail(p)
+        p.end()
+
+    def _paint_trail(self, p: QPainter) -> None:
+        """The laser line: a red glow that fades out. Parts of about the same age are drawn as one line, so the
+        see-through glow doesn't make beads where the steps meet."""
+        now = time.monotonic()
+        runs: list[tuple[float, QPainterPath]] = []
+        previous = None
+        for point, moment in self.trail:
+            if point is None or previous is None:
+                previous = point
+                continue
+            life = 1.0 - (now - moment) / LASER_FADE
+            if life > 0:
+                level = math.ceil(life * 8) / 8
+                if not runs or runs[-1][0] != level:
+                    runs.append((level, QPainterPath(previous)))
+                runs[-1][1].lineTo(point)
+            previous = point
+        self._trail_rect = QRectF()
+        for level, path in runs:
+            for width, alpha, colour in ((16, 0.16, (255, 40, 40)), (8, 0.4, (255, 45, 45)), (3, 1.0, (255, 225, 225))):
+                c = QColor(*colour)
+                c.setAlphaF(alpha * level)
+                p.setPen(QPen(c, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.drawPath(path)
+            self._trail_rect = self._trail_rect.united(path.controlPointRect())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.layer = None
+        self.bar.place()
+        self._place_toast()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.layer = None
+        self.bar.place()
+        self.update_cursor()
+
+    # ---- messages
+    def show_toast(self, text: str, ms: int = 2600) -> None:
+        self.toast.setText(text)
+        self.toast.setFont(self.host.text_font(text, 10.5))
+        self.toast.setMaximumWidth(min(720, max(240, self.width() - 80)))
+        self.toast.adjustSize()
+        self._place_toast()
+        self.toast.raise_()
+        self.toast.show()
+        self._toast_timer.start(ms)
+
+    def _place_toast(self) -> None:
+        self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 48)
+
+    # ---- choices
+    def size_kind(self) -> str | None:
+        return {"marker": "marker", "eraser": "eraser"}.get(self.tool, None if self.tool in ("laser", "move")
+                                                            else "line")
+
+    def colour_value(self) -> QColor:
+        return QColor(COLOURS[self.colour])
+
+    def set_tool(self, name: str) -> None:
+        if name not in TOOLS or self.current is not None or self.drag is not None:
+            return
+        self.tool = name
+        if name != "move":
+            self.selected = self.hovered = None
+            self.update()
+        self.bar.sync()
+        self.update_cursor()
+
+    def set_colour(self, name: str) -> None:
+        if name not in COLOURS:
+            return
+        self.colour = name
+        if self.tool in ("eraser", "move", "laser"):
+            self.set_tool("pen")                   # choosing a colour means drawing
+        self.bar.sync()
+        self.update_cursor()
+
+    def change_size(self, steps: float) -> None:
+        kind = self.size_kind()
+        if kind is None or not steps:
+            return
+        _, low, high = SIZES[kind]
+        self.sizes[kind] = min(high, max(low, self.sizes[kind] * 1.2 ** steps))
+        self.update_cursor()
+
+    def show_page(self, name: str) -> None:
+        """W, K and the board buttons: the white or black board, and back to the screen with the same key."""
+        if name == self.page.name:
+            name = "screen"
+        if name not in self.pages or self.current is not None:
+            return
+        self.page = self.pages[name]
+        self.selected = self.hovered = None
+        self.drag = None
+        self.trail.clear()
+        if name == "black" and self.colour == "black":
+            self.colour = "white"
+        elif name == "white" and self.colour == "white":
+            self.colour = "black"
+        self.rebuild()
+        self.update_cursor()
+
+    def update_cursor(self) -> None:
+        ratio = self.devicePixelRatioF()
+        if self.tool in ("pen", "marker"):
+            colour = self.colour_value()
+            if self.tool == "marker":
+                colour.setAlphaF(0.55)
+            self.setCursor(dot_cursor(self.sizes["marker" if self.tool == "marker" else "line"], colour, ratio))
+        elif self.tool in SHAPES:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif self.tool == "eraser":
+            self.setCursor(ring_cursor(self.sizes["eraser"], ratio))
+        elif self.tool == "laser":
+            self.setCursor(laser_cursor(ratio))
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    # ---- undo, clear, delete
+    def undo(self) -> None:
+        self._step(self.page.undo, self.page.redo)
+
+    def redo(self) -> None:
+        self._step(self.page.redo, self.page.undo)
+
+    def _step(self, source: list, target: list) -> None:
+        if not source or self.current is not None or self.drag is not None:
+            return
+        target.append(self.page.snapshot())
+        self.page.restore(source.pop())
+        if self.selected not in self.page.items:
+            self.selected = None
+        self.hovered = None
+        self.rebuild()
+
+    def clear(self) -> None:
+        if not self.page.items:
+            return
+        self.page.remember()
+        self.page.items = []
+        self.selected = self.hovered = None
+        self.rebuild()
+
+    def delete(self) -> None:
+        """Delete: the chosen picture, or everything on the page when no picture is chosen (Ctrl+Z brings it back)."""
+        if self.selected is not None and self.selected in self.page.items:
+            self.page.remember()
+            self.page.items.remove(self.selected)
+            self.selected = self.hovered = None
+            self.rebuild()
+        else:
+            self.clear()
+
+    # ---- pictures
+    def paste(self) -> None:
+        images = pictures_from(QGuiApplication.clipboard().mimeData())
+        if images:
+            self.add_pictures(images)
+        else:
+            self.show_toast(self.host.t("draw_no_picture"), 4500)
+
+    def add_pictures(self, images: list[QImage], centre: QPointF | None = None) -> None:
+        """New pictures go in the middle (or where they were dropped), as big as on the screen they came from but at
+        most 80 % of this one. The last one is chosen, with the move tool, so it can be placed right away."""
+        ratio = self.devicePixelRatioF()
+        area = QRectF(self.rect())
+        limit = QSizeF(area.width() * 0.8, area.height() * 0.8)
+        largest = QSize(round(area.width() * ratio * 1.5), round(area.height() * ratio * 1.5))
+        centre = centre if centre is not None else area.center()
+        self.set_tool("move")
+        self.page.remember()
+        picture = None
+        for number, image in enumerate(images):
+            if image.width() > largest.width() or image.height() > largest.height():
+                image = image.scaled(largest, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+            image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+            image.setDevicePixelRatio(1.0)
+            size = QSizeF(image.width() / ratio, image.height() / ratio)
+            if size.width() > limit.width() or size.height() > limit.height():
+                size = size.scaled(limit, Qt.AspectRatioMode.KeepAspectRatio)
+            rect = QRectF(QPointF(0, 0), size)
+            rect.moveCenter(centre + QPointF(24 * number, 24 * number))
+            picture = Picture(image, rect)
+            self.page.items.append(picture)
+        self.selected = picture
+        self.rebuild()
+
+    def picture_at(self, point: QPointF) -> Picture | None:
+        for item in reversed(self.page.items):
+            if isinstance(item, Picture) and item.rect.contains(point):
+                return item
+        return None
+
+    def corner_at(self, point: QPointF) -> int | None:
+        if self.selected is None:
+            return None
+        for number, corner in enumerate(corners(self.selected.rect)):
+            if abs(point.x() - corner.x()) <= HANDLE + 3 and abs(point.y() - corner.y()) <= HANDLE + 3:
+                return number
+        return None
+
+    def _hover(self, point: QPointF) -> None:
+        corner = self.corner_at(point)
+        hovered = self.picture_at(point)
+        if corner is not None:
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor if corner in (0, 2) else Qt.CursorShape.SizeBDiagCursor)
+        else:
+            self.setCursor(Qt.CursorShape.OpenHandCursor if hovered else Qt.CursorShape.ArrowCursor)
+        if hovered is not self.hovered:
+            self.hovered = hovered
+            self.update()
+
+    def _press_move(self, point: QPointF) -> None:
+        corner = self.corner_at(point)
+        if corner is not None:
+            self.drag = ("resize", corner, point, QRectF(self.selected.rect))
+        else:
+            self.selected = self.picture_at(point)
+            self.drag = ("move", None, point, QRectF(self.selected.rect)) if self.selected else None
+            if self.selected:
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self._drag_saved = False
+        self.update()
+
+    def _drag_to(self, point: QPointF) -> None:
+        kind, corner, start, rect = self.drag
+        if not self._drag_saved:
+            if (point - start).manhattanLength() < 2:
+                return
+            self.page.remember()
+            self._drag_saved = True
+        if kind == "move":
+            self.selected.rect = rect.translated(point - start)
+        else:                                      # a corner: the picture keeps its shape, the other corner stays
+            fixed = corners(rect)[(corner + 2) % 4]
+            scale = max(abs(point.x() - fixed.x()) / max(1.0, rect.width()),
+                        abs(point.y() - fixed.y()) / max(1.0, rect.height()))
+            scale = max(scale, 16 / max(1.0, min(rect.width(), rect.height())))
+            width, height = rect.width() * scale, rect.height() * scale
+            x = fixed.x() - width if corner in (0, 3) else fixed.x()
+            y = fixed.y() - height if corner in (0, 1) else fixed.y()
+            self.selected.rect = QRectF(x, y, width, height)
+        self.fast = True
+        self.rebuild()
+
+    # ---- the eraser
+    def _start_erasing(self, point: QPointF) -> None:
+        self.erasing = True
+        self._erase_saved = False
+        self._last = point
+        self._erase_along(point, point)
+
+    def _erase_along(self, start: QPointF, end: QPointF) -> None:
+        """Rubs out every line the eraser touches on its way from start to end."""
+        radius = self.sizes["eraser"] / 2
+        steps = max(1, math.ceil(math.hypot(end.x() - start.x(), end.y() - start.y()) / max(2.0, radius / 2)))
+        lines = [item for item in self.page.items if isinstance(item, Stroke)]
+        hit: set[int] = set()
+        for step in range(steps + 1):
+            point = start + (end - start) * (step / steps)
+            for line in lines:
+                if id(line) not in hit and line.touches(point, radius):
+                    hit.add(id(line))
+        if hit:
+            if not self._erase_saved:
+                self.page.remember()
+                self._erase_saved = True
+            self.page.items = [item for item in self.page.items if id(item) not in hit]
+            self.rebuild()
+
+    # ---- the laser
+    def _laser_tick(self) -> None:
+        now = time.monotonic()
+        before = QRectF(self._trail_rect)
+        self.trail = [(point, moment) for point, moment in self.trail if now - moment < LASER_FADE]
+        while self.trail and self.trail[0][0] is None:
+            self.trail.pop(0)
+        if not self.trail and not self.laser_down:
+            self.laser_timer.stop()
+        points = [point for point, _ in self.trail if point is not None]
+        rect = before
+        if points:
+            xs, ys = [pt.x() for pt in points], [pt.y() for pt in points]
+            rect = rect.united(QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)))
+        self.update(rect.adjusted(-12, -12, 12, 12).toAlignedRect())
+
+    # ---- the mouse
+    def mousePressEvent(self, event):
+        point = event.position()
+        button = event.button()
+        if self.toast.isVisible():                     # a message never stays in the way of drawing
+            self.toast.hide()
+        if button == Qt.MouseButton.RightButton and self.tool != "move" and self.current is None:
+            self._start_erasing(point)                # the right button rubs out, whatever the tool
+            return
+        if button != Qt.MouseButton.LeftButton or self.erasing:
+            return
+        if self.tool == "move":
+            self._press_move(point)
+        elif self.tool == "eraser":
+            self._start_erasing(point)
+        elif self.tool == "laser":
+            self.laser_down = True
+            self.trail.append((point, time.monotonic()))
+            self.laser_timer.start()
+        else:
+            width = self.sizes["marker" if self.tool == "marker" else "line"]
+            points = [point, point] if self.tool in SHAPES else [point]
+            self.current = (self.tool, self.colour_value(), width, points)
+            self.update(self._live_rect())
+
+    def mouseDoubleClickEvent(self, event):       # a quick second click is still a click (a dot, a new line)
+        self.mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        point = event.position()
+        if self.current is not None:
+            kind, _, _, points = self.current
+            before = self._live_rect()
+            if kind in SHAPES:
+                shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                points[1] = constrained(kind, points[0], point) if shift else point
+            else:
+                if (point - points[-1]).manhattanLength() < 1.5:
+                    return
+                points.append(point)
+            self.update(before.united(self._live_rect()))
+        elif self.erasing:
+            self._erase_along(self._last, point)
+            self._last = point
+        elif self.laser_down:
+            self.trail.append((point, time.monotonic()))
+        elif self.drag is not None:
+            self._drag_to(point)
+        elif self.tool == "move":
+            self._hover(point)
+
+    def mouseReleaseEvent(self, event):
+        button = event.button()
+        if self.current is not None and button == Qt.MouseButton.LeftButton:
+            self._finish_line()
+        elif self.erasing:
+            self.erasing = False
+        elif self.laser_down and button == Qt.MouseButton.LeftButton:
+            self.laser_down = False
+            self.trail.append((None, time.monotonic()))     # the next press starts a new line
+        elif self.drag is not None and button == Qt.MouseButton.LeftButton:
+            self.drag = None
+            if self.fast:
+                self.fast = False
+                self.rebuild()
+            self._hover(event.position())
+
+    def _live_rect(self) -> QRect:
+        """Where the line being drawn changed: the last steps of a pen line, or the whole shape."""
+        kind, _, width, points = self.current
+        if kind in ("pen", "marker"):
+            tail = points[-4:]
+            xs, ys = [pt.x() for pt in tail], [pt.y() for pt in tail]
+            rect = QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+        else:
+            path, head = stroke_shape(kind, points, width)
+            rect = path.controlPointRect()
+            if head is not None:
+                rect = rect.united(head.boundingRect())
+        margin = width / 2 + 4 + (width * 0.6 if kind == "arrow" else 0)
+        return rect.adjusted(-margin, -margin, margin, margin).toAlignedRect()
+
+    def _finish_line(self) -> None:
+        kind, colour, width, points = self.current
+        rect = self._live_rect()
+        self.current = None
+        if kind in SHAPES and (points[1] - points[0]).manhattanLength() < 4:
+            self.update(rect)                      # a click without dragging: no shape
+            return
+        stroke = Stroke(kind, colour, width, list(points))
+        self.page.remember()
+        self.page.items.append(stroke)
+        if self.layer is not None:                 # add it to what is ready, instead of drawing everything again
+            p = QPainter(self.layer)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            stroke.paint(p)
+            p.end()
+        self.update(stroke.bounds.toAlignedRect().united(rect))
+        self.bar.sync()
+
+    def wheelEvent(self, event):
+        self.change_size(event.angleDelta().y() / 120)
+
+    # ---- the keyboard
+    def keyPressEvent(self, event):
+        key = event.key()
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+        letter = key_letter(event)
+        vk = event.nativeVirtualKey()
+        if key == Qt.Key.Key_Escape:
+            self.escape()
+        elif ctrl and letter == "Z":
+            self.redo() if shift else self.undo()
+        elif ctrl and letter == "Y":
+            self.redo()
+        elif ctrl and letter == "C":
+            self.copy()
+        elif ctrl and letter == "S":
+            self.save()
+        elif ctrl and letter == "V":
+            self.paste()
+        elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.delete()
+        elif key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal) or vk in (VK_ADD, VK_OEM_PLUS):
+            self.change_size(1)
+        elif key in (Qt.Key.Key_Minus, Qt.Key.Key_Underscore) or vk in (VK_SUBTRACT, VK_OEM_MINUS):
+            self.change_size(-1)
+        elif letter and not (ctrl or alt):
+            tools = {key_: name for name, key_ in TOOLS.items()}
+            if letter in tools:
+                self.set_tool(tools[letter])
+            elif letter.isdigit() and 1 <= int(letter) <= len(COLOURS):
+                self.set_colour(list(COLOURS)[int(letter) - 1])
+            elif letter == "W":
+                self.show_page("white")
+            elif letter == "K":
+                self.show_page("black")
+            else:
+                super().keyPressEvent(event)
+        else:
+            super().keyPressEvent(event)
+
+    def escape(self) -> None:
+        """Esc stops what is going on first (a line, a chosen picture); with nothing going on it ends draw mode."""
+        if self.current is not None:
+            self.update(self._live_rect())
+            self.current = None
+        elif self.selected is not None and self.drag is None:
+            self.selected = None
+            self.update()
+        elif self.drag is None and not self.erasing:
+            self.finish()
+
+    # ---- copy and save
+    def copy(self) -> None:
+        QGuiApplication.clipboard().setImage(self.picture())
+        self.show_toast(self.host.t("draw_copied"))
+
+    def save(self) -> None:
+        folder = Path(self.host.pictures_folder())
+        name = time.strftime("T-Notes %Y-%m-%d %H.%M.%S")
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path, number = folder / f"{name}.png", 2
+            while path.exists():
+                path, number = folder / f"{name} ({number}).png", number + 1
+            if not self.picture().save(str(path), "PNG"):
+                raise OSError("the picture could not be written")
+        except OSError as error:
+            self.host.log(f"drawing not saved: {error}")
+            self.show_toast(self.host.t("draw_save_failed", error=str(error)), 6000)
+            return
+        self.saved.append(path)
+        self.show_toast(self.host.t("draw_saved", path=short_path(path)), 4500)
+
+    # ---- picture files dragged in (from Explorer on another screen)
+    def dragEnterEvent(self, event):
+        mime = event.mimeData()
+        if mime.hasImage() or any(url.isLocalFile() for url in mime.urls()):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        images = pictures_from(event.mimeData())
+        if images:
+            event.acceptProposedAction()
+            self.add_pictures(images, event.position())
+            self.activateWindow()
+        else:
+            self.show_toast(self.host.t("draw_no_picture"), 4500)
+
+    # ---- for the tests
+    def state(self) -> dict:
+        def rect(r: QRectF) -> list[float]:
+            return [round(r.x(), 1), round(r.y(), 1), round(r.width(), 1), round(r.height(), 1)]
+
+        return {"visible": self.isVisible(), "page": self.page.name, "tool": self.tool, "colour": self.colour,
+                "sizes": {kind: round(size, 2) for kind, size in self.sizes.items()},
+                "items": {name: [item.kind if isinstance(item, Stroke) else "picture" for item in page.items]
+                          for name, page in self.pages.items()},
+                "pictures": [rect(item.rect) for item in self.page.items if isinstance(item, Picture)],
+                "selected": rect(self.selected.rect) if self.selected is not None else None,
+                "undo": len(self.page.undo), "saved": [str(path) for path in self.saved],
+                "toast": self.toast.text() if self.toast.isVisible() else "",
+                "geometry": [self.x(), self.y(), self.width(), self.height()], "ratio": self.devicePixelRatioF(),
+                "laser": len(self.trail), "bar": [self.bar.x(), self.bar.y(), self.bar.width(), self.bar.height()]}

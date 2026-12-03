@@ -5,6 +5,7 @@ Press Ctrl+Alt+N in any program and T-Notes opens, with four parts:
   Notes      quick notes that save themselves
   Codes      commands and code to copy with one click; secret ones (passwords, API keys) locked with a PIN
   Clipboard  the last texts you copied (Ctrl+C), to copy again or to keep in Codes
+Ctrl+Alt+D (or the pen button) is draw mode: drawing on the screen or on a board, to show something (draw.py).
 
 It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
@@ -35,7 +36,7 @@ from pathlib import Path
 
 APP_NAME = "T-Notes"
 APP_ID = "TProduction.TNotes"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 IS_WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe (tnotes.spec), not the source copy
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -51,16 +52,18 @@ TEST = os.environ.get("T_NOTES_TEST") == "1"
 CAN_AUTOSTART = IS_WINDOWS and not os.environ.get("T_NOTES_HOME")     # test copies never touch the start-up list
 SERVER_NAME = "T-Notes-" + hashlib.sha1(f"{getpass.getuser()}|{HOME}".lower().encode()).hexdigest()[:12]
 
-from PySide6.QtCore import (QByteArray, QDate, QLocale, QMimeData, QObject, QRect, QSize, QTimer, QUrl, Qt, Signal,
-                            qInstallMessageHandler)
-from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon,
-                           QKeySequence, QPainter, QPalette, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat)
+from PySide6.QtCore import (QByteArray, QDate, QLocale, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize,
+                            QStandardPaths, QTimer, QUrl, Qt, Signal, qInstallMessageHandler)
+from PySide6.QtGui import (QActionGroup, QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QGuiApplication,
+                           QIcon, QImage, QImageReader, QKeySequence, QLinearGradient, QPainter, QPalette, QPixmap,
+                           QShortcut, QSyntaxHighlighter, QTextCharFormat)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
                                QScrollArea, QSizePolicy, QSplitter, QSystemTrayIcon, QTextEdit, QToolButton,
                                QVBoxLayout, QWidget)
 
+import draw
 import store as st
 import vault as vt
 import winkeys as keys
@@ -76,7 +79,10 @@ UI_FAMILY = "Segoe UI"
 GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Courier New"]
 DEFAULTS = {"language": "ug", "shortcut": "Ctrl+Alt+N", "keep_copies": True, "clip_limit": 50, "on_top": False,
-            "geometry": "", "splits": {}, "expanded": "", "autostart_done": False}
+            "geometry": "", "splits": {}, "expanded": "", "autostart_done": False,
+            "draw_shortcut": "Ctrl+Alt+D", "draw": {}, "draw_hint_done": False}
+HOTKEY_OPEN, HOTKEY_DRAW = 1, 2            # the two system-wide shortcuts, by their setting
+HOTKEYS = {"shortcut": HOTKEY_OPEN, "draw_shortcut": HOTKEY_DRAW}
 CLIP_MAX_CHARS = 200_000
 SECRET_CLEAR_MS = 30_000          # a copied secret leaves the clipboard after 30 seconds
 SECRET_SHOW_MS = 20_000           # a shown secret hides itself again
@@ -88,6 +94,7 @@ G = {"calendar": "", "note": "", "code": "", "clipboard": "", "searc
      "lock": "", "unlock": "", "expand": "", "collapse": "", "left": "",
      "right": "", "close": "", "save": "", "check": ""}
 G["update"] = ""         # Sync: the blue button when a new version is ready
+G["draw"] = ""           # a pen drawing a line: draw mode
 LTR, RTL = Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft
 
 
@@ -1124,27 +1131,40 @@ class CodeDialog(Dialog):
 
 
 class ShortcutDialog(Dialog):
+    """The two shortcuts: the one that opens T-Notes and the one for draw mode."""
+
     def __init__(self, owner: "TNotes"):
         super().__init__(owner, owner.t("shortcut_title"))
         self.setMinimumWidth(400)
         self.add_text(owner.t("shortcut_text"))
-        self.keys = QKeySequenceEdit(QKeySequence.fromString(owner.settings.get("shortcut"),
-                                                             QKeySequence.SequenceFormat.PortableText))
-        self.keys.setMaximumSequenceLength(1)
-        self.keys.setLayoutDirection(LTR)
-        self.keys.keySequenceChanged.connect(lambda: self.show_error(""))
-        self.body.addWidget(self.keys)
+        self.edits: dict[str, QKeySequenceEdit] = {}
+        for name, label in (("shortcut", "tray_open"), ("draw_shortcut", "draw")):
+            self.add_text(owner.t(label), "muted")
+            edit = QKeySequenceEdit(QKeySequence.fromString(owner.settings.get(name),
+                                                            QKeySequence.SequenceFormat.PortableText))
+            edit.setMaximumSequenceLength(1)
+            edit.setLayoutDirection(LTR)
+            edit.keySequenceChanged.connect(lambda: self.show_error(""))
+            self.body.addWidget(edit)
+            self.edits[name] = edit
         self.body.addWidget(self.err)
         self.add_buttons(owner.t("save"), owner.t("cancel"))
-        self.keys.setFocus()
+        self.edits["shortcut"].setFocus()
 
     def accept(self):
-        text = self.keys.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
-        problem = self.owner.try_shortcut(text)
-        if problem:
-            self.show_error(self.owner.t("shortcut_invalid") if problem == "invalid"
-                            else self.owner.t("shortcut_taken", key=shortcut_label(text)))
+        texts = {name: edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+                 for name, edit in self.edits.items()}
+        if texts["shortcut"] and texts["shortcut"] == texts["draw_shortcut"]:
+            self.show_error(self.owner.t("shortcut_same"))
             return
+        for name, text in texts.items():
+            if text == self.owner.settings.get(name):
+                continue
+            problem = self.owner.try_shortcut(text, name)
+            if problem:
+                self.show_error(self.owner.t("shortcut_invalid") if problem == "invalid"
+                                else self.owner.t("shortcut_taken", key=shortcut_label(text)))
+                return
         super().accept()
 
 
@@ -1880,6 +1900,8 @@ class MainWindow(QWidget):
         self.search.addAction(glyph_icon(G["search"]), QLineEdit.ActionPosition.LeadingPosition)
         self.search.setFixedWidth(270)
         self.search.textChanged.connect(owner.search_changed)
+        self.draw_button = icon_button(G["draw"])
+        self.draw_button.clicked.connect(lambda: owner.start_drawing(step_aside=True))
         self.pin = icon_button(G["pin"], checkable=True)
         self.pin.toggled.connect(owner.set_on_top)
         self.menu_button = icon_button(G["more"])
@@ -1897,6 +1919,7 @@ class MainWindow(QWidget):
         head.addWidget(self.update_button)
         head.addSpacing(4)
         head.addWidget(self.search)
+        head.addWidget(self.draw_button)
         head.addWidget(self.pin)
         head.addWidget(self.menu_button)
         outer.addLayout(head)
@@ -1930,6 +1953,7 @@ class MainWindow(QWidget):
         self.hint.setFont(o.fonts.ui(o.lang, 9))
         self.search.setPlaceholderText(t("search"))
         fit_input(self.search, o.fonts, 10, o.lang, turn=False)
+        self.draw_button.setToolTip(f"{t('draw')}  ({shortcut_label(o.settings.get('draw_shortcut'))})")
         self.pin.setToolTip(t("on_top"))
         self.menu_button.setToolTip(t("menu"))
         self.set_update_state(o.update_state)
@@ -2044,7 +2068,7 @@ class MainWindow(QWidget):
 # ---------------------------------------------------------------- the app
 
 class TNotes(QObject):
-    hotkeyPressed = Signal()
+    hotkeyPressed = Signal(int)      # which shortcut: HOTKEY_OPEN or HOTKEY_DRAW
     _relay = Signal(object)          # brings a job from a background thread to the window thread (later())
 
     def __init__(self, app: QApplication, tray_only: bool = False, screenshots: Path | None = None,
@@ -2065,7 +2089,11 @@ class TNotes(QObject):
         self.quitting = False
         self.screenshotting = bool(screenshots)
         self.hotkey_ok: bool | None = None
+        self.draw_hotkey_ok: bool | None = None
         self.hotkeys = None
+        self.drawing: draw.DrawWindow | None = None     # draw mode, while it is on
+        self._draw_waiting = False                      # draw mode starts in a moment (once T-Notes stepped aside)
+        self._show_after_drawing = False                # T-Notes stepped aside for draw mode and comes back after
         self._first_show = True
         self._told_tray = False
         self._ignore_clipboard_until = 0.0
@@ -2129,6 +2157,7 @@ class TNotes(QObject):
             self.hotkeys = keys.HotkeyListener(self.hotkeyPressed.emit)
             self.hotkeyPressed.connect(self.on_hotkey)
         self.hotkey_ok = self.register_shortcut()
+        self.draw_hotkey_ok = self.register_shortcut("draw_shortcut")
         QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         self._tick_timer.start()
         self.tray.show()
@@ -2152,8 +2181,9 @@ class TNotes(QObject):
             self.toast(self.t("upd_done", version=VERSION), 6000)
         elif not tray_only:
             self.tray.showMessage(APP_NAME, self.t("tray_running", key=key), self.icon, 6000)
-        if not self.hotkey_ok:
-            text = self.t("shortcut_taken", key=key)
+        taken = [name for name, ok in (("shortcut", self.hotkey_ok), ("draw_shortcut", self.draw_hotkey_ok)) if not ok]
+        if taken:                                    # one message, about the first one: the menu changes both
+            text = self.t("shortcut_taken", key=shortcut_label(self.settings.get(taken[0])))
             if self.window.isVisible():
                 self.toast(text, 8000)
             else:
@@ -2227,6 +2257,8 @@ class TNotes(QObject):
         m.clear()
         m.setLayoutDirection(self.app.layoutDirection())
         m.addAction(f"{t('tray_open')}  ({shortcut_label(self.settings.get('shortcut'))})", self.show_window)
+        m.addAction(glyph_icon(G["draw"]), f"{t('draw')}  ({shortcut_label(self.settings.get('draw_shortcut'))})",
+                    lambda: self.start_drawing(step_aside=True))
         m.addSeparator()
         languages = m.addMenu(t("language"))
         group = QActionGroup(languages)
@@ -2317,12 +2349,12 @@ class TNotes(QObject):
             self._first_show = False
             w.today.input.setFocus()
 
-    def hide_window(self) -> None:
+    def hide_window(self, quiet: bool = False) -> None:
         self.window.notes.save()
         self.window.save_layout()
         self.settings.save_now()
         self.window.hide()
-        if not self._told_tray and not self.screenshotting:
+        if not self._told_tray and not self.screenshotting and not quiet:
             self._told_tray = True
             self.tray.showMessage(APP_NAME, self.t("tray_running", key=shortcut_label(self.settings.get("shortcut"))),
                                   self.icon, 5000)
@@ -2333,11 +2365,24 @@ class TNotes(QObject):
         else:
             self.show_window()
 
-    def on_hotkey(self) -> None:
-        if self.window.isVisible() and self.window.isActiveWindow():
+    def on_hotkey(self, number: int = HOTKEY_OPEN) -> None:
+        if number == HOTKEY_DRAW:
+            self.toggle_drawing()
+        elif self.drawing is not None:
+            self.stop_drawing()                  # T-Notes would open under the drawing, where nobody sees it
+            self.show_window()
+        elif self.window_in_front():
             self.hide_window()
         else:
             self.show_window()
+
+    def window_in_front(self) -> bool:
+        """Asks Windows itself: right after a switch to another program, Qt can still think T-Notes is in front, and
+        the shortcut would hide it instead of bringing it back."""
+        w = self.window
+        if not w.isVisible():
+            return False
+        return keys.foreground() == int(w.winId()) if IS_WINDOWS else w.isActiveWindow()
 
     def _tray_clicked(self, reason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -2349,26 +2394,83 @@ class TNotes(QObject):
         else:
             self.tray.showMessage(APP_NAME, text, self.icon, ms)
 
-    # ---- the shortcut
-    def register_shortcut(self) -> bool:
-        parsed = parse_shortcut(self.settings.get("shortcut")) or parse_shortcut(DEFAULTS["shortcut"])
-        ok = bool(self.hotkeys) and bool(parsed) and self.hotkeys.set(*parsed)
+    # ---- the shortcuts: "shortcut" opens T-Notes, "draw_shortcut" starts draw mode
+    def register_shortcut(self, name: str = "shortcut") -> bool:
+        parsed = parse_shortcut(self.settings.get(name)) or parse_shortcut(DEFAULTS[name])
+        ok = bool(self.hotkeys) and bool(parsed) and self.hotkeys.set(*parsed, number=HOTKEYS[name])
         if not ok:
-            log(f"shortcut {self.settings.get('shortcut')} not registered (used by another program?)")
+            log(f"{name} {self.settings.get(name)} not registered (used by another program?)")
         return ok
 
-    def try_shortcut(self, text: str) -> str:
+    def try_shortcut(self, text: str, name: str = "shortcut") -> str:
         """"" when the new shortcut works, otherwise "invalid" or "taken" (the old one stays)."""
         parsed = parse_shortcut(text)
         if not parsed:
             return "invalid"
-        if not self.hotkeys or not self.hotkeys.set(*parsed):
-            self.register_shortcut()
+        if not self.hotkeys or not self.hotkeys.set(*parsed, number=HOTKEYS[name]):
+            self.register_shortcut(name)
             return "taken"
-        self.settings.set("shortcut", text)
-        self.hotkey_ok = True
+        self.settings.set(name, text)
+        if name == "shortcut":
+            self.hotkey_ok = True
+        else:
+            self.draw_hotkey_ok = True
         self.window.retranslate()
         return ""
+
+    # ---- draw mode (draw.py)
+    def start_drawing(self, step_aside: bool = False) -> None:
+        """Ctrl+Alt+D, the pen button and the menu come here. The shortcut draws on the screen just as it is; from
+        the button and the menu T-Notes steps aside first, and comes back when draw mode ends."""
+        if self.drawing is not None or self._draw_waiting or self.quitting:
+            return
+        self._draw_waiting = True
+        self._show_after_drawing = step_aside and self.window.isVisible()
+        if self._show_after_drawing:
+            self.hide_window(quiet=True)
+        after(self, 350 if step_aside else 0, self._open_drawing)   # until the window and the menu have faded out
+
+    def _open_drawing(self) -> None:
+        self._draw_waiting = False
+        if self.quitting:
+            return
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        self.drawing = draw.DrawWindow(screen, screen.grabWindow(0), self)
+        self.drawing.finished.connect(self._drawing_finished)
+        self.drawing.open(hint=not self.settings.get("draw_hint_done"))
+        self.settings.set("draw_hint_done", True)
+        if IS_WINDOWS:
+            keys.focus_window(int(self.drawing.winId()), 0.3)
+
+    def stop_drawing(self) -> None:
+        if self.drawing is not None:
+            self.drawing.finish()
+
+    def toggle_drawing(self) -> None:
+        if self.drawing is not None:
+            self.stop_drawing()
+        else:
+            self.start_drawing()
+
+    def _drawing_finished(self) -> None:
+        self.drawing = None
+        if self._show_after_drawing:
+            self._show_after_drawing = False
+            self.show_window()
+
+    # what draw mode asks of T-Notes, besides t() and the settings
+    def text_font(self, text: str, size: float) -> QFont:
+        return self.fonts.text(text, size)
+
+    def pictures_folder(self) -> Path:
+        """Pictures\\T-Notes, where Save puts drawings. A test copy keeps them in its own folder instead."""
+        if os.environ.get("T_NOTES_HOME"):
+            return HOME / "drawings"
+        pictures = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
+        return Path(pictures or Path.home() / "Pictures") / APP_NAME
+
+    def log(self, text: str) -> None:
+        log(text)
 
     # ---- secrets and copying
     def with_vault(self, then) -> bool:
@@ -2633,6 +2735,7 @@ class TNotes(QObject):
             if IS_WINDOWS:
                 self.hotkeys = keys.HotkeyListener(self.hotkeyPressed.emit)
                 self.hotkey_ok = self.register_shortcut()
+                self.draw_hotkey_ok = self.register_shortcut("draw_shortcut")
             self._set_update_state("restart")
             tell(self, self.t("upd_pull_failed", error=short(str(error))), error=True)
             return
@@ -2693,6 +2796,7 @@ class TNotes(QObject):
             return {"visible": w.isVisible(), "active": w.isActiveWindow(), "window": int(w.winId()),
                     "foreground": keys.foreground() if IS_WINDOWS else 0, "lang": self.lang, "query": self.query,
                     "day": day, "expanded": w.expanded, "hotkey_ok": self.hotkey_ok,
+                    "draw_hotkey_ok": self.draw_hotkey_ok, "drawing": self.drawing is not None,
                     "tasks": [[task["text"], bool(task["done"])] for task in self.store.tasks_for(day)],
                     "notes": [note["body"] for note in self.store.notes()],
                     "codes": [code["title"] for code in self.store.codes()],
@@ -2741,6 +2845,26 @@ class TNotes(QObject):
             return {"ok": True}
         if name == "launch_command":
             return {"command": subprocess.list2cmdline(launch_command("--tray")), "frozen": FROZEN}
+        if name == "image_formats":                      # what pasted and dropped pictures can be
+            return {"formats": sorted(bytes(f).decode() for f in QImageReader.supportedImageFormats())}
+        if name == "draw":                               # "draw button": as if the pen button was clicked
+            if arg == "button":
+                w.draw_button.click()
+            else:
+                self.start_drawing()
+            return {"ok": True}
+        if name == "draw_state":
+            d = self.drawing
+            if d is None:
+                return {"open": False, "waiting": self._draw_waiting}
+            return {"open": True, "window": int(d.winId()), "foreground": keys.foreground() if IS_WINDOWS else 0,
+                    **d.state()}
+        if name == "draw_grab":                          # the tests only grab the boards: never the real screen
+            self.drawing.grab().save(arg)
+            return {"ok": True}
+        if name == "draw_close":
+            self.stop_drawing()
+            return {"ok": True}
         if name == "update_check":                       # "update_check quiet": as at the start, no questions
             self.check_updates(quiet=arg == "quiet")
             return {"ok": True}
@@ -2841,8 +2965,54 @@ class TNotes(QObject):
             dialog_picture(question(self, self.t("upd_available"), self.t("upd_install"), no=self.t("upd_later"),
                                     details=self._update_news), f"update-dialog-{code}")
             self._set_update_state(None)
+            self.draw_picture(folder, code)
         log(f"screenshots saved in {folder}")
         self.app.quit()
+
+    def draw_picture(self, folder: Path, name: str) -> None:
+        """Draw mode for the README: the T-Notes window on a made-up screen, with a few things drawn on it."""
+        w = self.window
+        self.settle()
+        window = w.grab().toImage()
+        screen = QImage(1600, 900, QImage.Format.Format_RGB32)
+        left, top = (screen.width() - window.width()) // 2, (screen.height() - window.height()) // 2 + 30
+        p = QPainter(screen)
+        gradient = QLinearGradient(0, 0, screen.width(), screen.height())
+        gradient.setColorAt(0, QColor("#16324f"))
+        gradient.setColorAt(1, QColor("#3b1d4f"))
+        p.fillRect(screen.rect(), gradient)
+        p.drawImage(QPoint(left, top), window)
+        p.end()
+
+        def box(widget: QWidget) -> QRectF:
+            corner = widget.mapTo(w, QPoint(0, 0))
+            return QRectF(left + corner.x(), top + corner.y(), widget.width(), widget.height())
+
+        def rows(card: Card) -> list[QWidget]:
+            return [card.list.rows.itemAt(i).widget() for i in range(card.list.rows.count() - 1)]
+
+        canvas = draw.DrawWindow(None, screen, self, QRect(0, 0, screen.width(), screen.height()))
+        canvas.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        canvas.open()
+        task, code, pen, clip = box(rows(w.today)[2]), box(rows(w.codes)[0].preview), box(w.draw_button), \
+            box(rows(w.clips)[1])
+        side = 1 if self.lang in RTL_LANGUAGES else -1           # the arrow comes from outside the window
+        edge = task.right() if side > 0 else task.left()
+        colour = {name: QColor(value) for name, value in draw.COLOURS.items()}
+        canvas.page.items += [
+            draw.Stroke("marker", colour["yellow"], 22, [QPointF(code.left() + 4, code.center().y()),
+                                                         QPointF(code.right() - 4, code.center().y())]),
+            draw.Stroke("arrow", colour["red"], 5, [QPointF(edge + side * 200, task.center().y() + 110),
+                                                    QPointF(edge + side * 8, task.center().y() + 4)]),
+            draw.Stroke("circle", colour["blue"], 4, [pen.topLeft() + QPointF(-9, -9),
+                                                      pen.bottomRight() + QPointF(9, 9)]),
+            draw.Stroke("box", colour["green"], 4, [clip.topLeft() + QPointF(-4, -3),
+                                                    clip.bottomRight() + QPointF(4, 3)])]
+        canvas.rebuild()
+        self.settle()
+        canvas.grab().save(str(folder / f"draw-{name}.png"))
+        canvas.hide()
+        canvas.deleteLater()
 
 
 # ---------------------------------------------------------------- start
