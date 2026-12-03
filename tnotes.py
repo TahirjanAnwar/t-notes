@@ -1,0 +1,2386 @@
+"""T-Notes - your day plan, notes, codes and clipboard in one small window.
+
+Press Ctrl+Alt+N in any program and T-Notes opens, with four parts:
+  Today      the plan for the day as a checklist; what isn't done moves to the next day by itself
+  Notes      quick notes that save themselves
+  Codes      commands and code to copy with one click; secret ones (passwords, API keys) locked with a PIN
+  Clipboard  the last texts you copied (Ctrl+C), to copy again or to keep in Codes
+
+It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
+copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
+T-Notes.exe launcher and puts it on the desktop and in the Start menu.
+Test helpers: --screenshot DIR (pictures of the window in every language with sample data; needs T_NOTES_HOME),
+T_NOTES_HOME=DIR (data, settings and log in another folder), T_NOTES_TEST=1 (test commands over the local socket).
+"""
+from __future__ import annotations
+
+import ctypes
+import datetime as dt
+import functools
+import getpass
+import hashlib
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import traceback
+import unicodedata
+from pathlib import Path
+
+APP_NAME = "T-Notes"
+APP_ID = "TProduction.TNotes"
+VERSION = "1.0.0"
+IS_WINDOWS = sys.platform == "win32"
+APP_DIR = Path(__file__).resolve().parent
+HOME = (Path(os.environ["T_NOTES_HOME"]).resolve() if os.environ.get("T_NOTES_HOME")
+        else Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME)
+DB_PATH = HOME / "t-notes.db"
+SETTINGS_PATH = HOME / "settings.json"
+LOG_PATH = HOME / "t-notes.log"
+BACKUP_DIR = HOME / "backups"
+ICON_PATH = APP_DIR / "assets" / "t-notes.ico"
+TEST = os.environ.get("T_NOTES_TEST") == "1"
+CAN_AUTOSTART = IS_WINDOWS and not os.environ.get("T_NOTES_HOME")     # test copies never touch the start-up list
+SERVER_NAME = "T-Notes-" + hashlib.sha1(f"{getpass.getuser()}|{HOME}".lower().encode()).hexdigest()[:12]
+
+from PySide6.QtCore import (QByteArray, QDate, QLocale, QMimeData, QObject, QRect, QSize, QTimer, QUrl, Qt, Signal,
+                            qInstallMessageHandler)
+from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QGuiApplication, QIcon,
+                           QKeySequence, QPainter, QPalette, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat)
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
+                               QScrollArea, QSizePolicy, QSplitter, QSystemTrayIcon, QTextEdit, QToolButton,
+                               QVBoxLayout, QWidget)
+
+import store as st
+import vault as vt
+import winkeys as keys
+
+LANGUAGE_ORDER = ["en", "ug", "tr", "ar", "nl"]
+RTL_LANGUAGES = {"ug", "ar"}
+QT_LOCALES = {"en": "en_GB", "ug": "ug_CN", "tr": "tr_TR", "ar": "ar_EG", "nl": "nl_NL"}
+UYGHUR_FONTS = ["UKIJ Tuz Tom", "ALKATIP Basma Tom", "Microsoft Uighur"]
+UYGHUR_LETTERS = re.compile("[ەۆۇۈۋېڭھ]")   # letters only Uyghur uses
+_ARABIC = "؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿"
+ARABIC_RUN = re.compile(f"[{_ARABIC}](?:[{_ARABIC}\\s\\d.,!?:;()«»\\-]*[{_ARABIC}])?")
+UI_FAMILY = "Segoe UI"
+GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
+MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Courier New"]
+DEFAULTS = {"language": "ug", "shortcut": "Ctrl+Alt+N", "keep_copies": True, "clip_limit": 50, "on_top": False,
+            "geometry": "", "splits": {}, "expanded": "", "autostart_done": False}
+CLIP_MAX_CHARS = 200_000
+SECRET_CLEAR_MS = 30_000          # a copied secret leaves the clipboard after 30 seconds
+SECRET_SHOW_MS = 20_000           # a shown secret hides itself again
+COPIED_MS = 1500
+SEARCH_PAUSE_MS = 150
+BLUE, LIGHT_BLUE, GREEN, GREY, WHITE = "#0099ff", "#66c2ff", "#8fd19e", "#c9cbd3", "#ffffff"
+G = {"calendar": "", "note": "", "code": "", "clipboard": "", "search": "",
+     "pin": "", "more": "", "add": "", "delete": "", "copy": "", "view": "",
+     "lock": "", "unlock": "", "expand": "", "collapse": "", "left": "",
+     "right": "", "close": "", "save": "", "check": ""}
+LTR, RTL = Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft
+
+
+# ---------------------------------------------------------------- logging and settings
+
+def log(text: str) -> None:
+    try:
+        with LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {text}\n")
+    except OSError:
+        pass
+    if sys.stderr:
+        try:
+            print(text, file=sys.stderr)
+        except (OSError, UnicodeError):
+            pass
+
+
+def start_log() -> None:
+    try:
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > 512_000:
+            LOG_PATH.unlink()
+    except OSError:
+        pass
+    log(f"{APP_NAME} {VERSION} starting")
+    qInstallMessageHandler(lambda mode, context, message: log(f"Qt: {message}"))
+    sys.excepthook = lambda kind, value, tb: log("".join(traceback.format_exception(kind, value, tb)))
+
+
+class Settings:
+    """settings.json in the data folder. Writes are bundled, so moving the window doesn't hammer the disk."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.data = dict(DEFAULTS)
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                self.data.update(loaded)
+        except (OSError, ValueError):
+            pass
+        self._timer = QTimer()
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(400)
+        self._timer.timeout.connect(self.save_now)
+
+    def get(self, key):
+        return self.data.get(key, DEFAULTS.get(key))
+
+    def set(self, key, value) -> None:
+        if self.data.get(key) != value:
+            self.data[key] = value
+            self._timer.start()
+
+    def save_now(self) -> None:
+        self._timer.stop()
+        tmp = self.path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError as error:
+            log(f"settings not saved: {error}")
+
+
+# ---------------------------------------------------------------- start with Windows
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def launch_command(*extra: str) -> list[str]:
+    exe = APP_DIR / "T-Notes.exe"
+    if exe.exists():
+        return [str(exe), *extra]
+    return [str(Path(sys.executable).with_name("pythonw.exe")), str(APP_DIR / "tnotes.py"), *extra]
+
+
+def autostart_enabled() -> bool:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, APP_NAME)
+            return True
+    except OSError:
+        return False
+
+
+def set_autostart(on: bool) -> None:
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if on:
+            winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, subprocess.list2cmdline(launch_command("--tray")))
+        else:
+            try:
+                winreg.DeleteValue(key, APP_NAME)
+            except FileNotFoundError:
+                pass
+
+
+# ---------------------------------------------------------------- languages, fonts and little helpers
+
+def load_locales() -> dict[str, dict]:
+    locales = {}
+    for file in sorted((APP_DIR / "locales").glob("*.json")):
+        try:
+            locales[file.stem] = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            log(f"locale {file.name} not loaded: {error}")
+    locales.setdefault("en", {"_language_name": "English"})
+    return locales
+
+
+def is_rtl(text: str) -> bool:
+    """True when the first letter with a direction is right-to-left (Uyghur, Arabic)."""
+    for ch in text or "":
+        kind = unicodedata.bidirectional(ch)
+        if kind in ("R", "AL"):
+            return True
+        if kind == "L":
+            return False
+    return False
+
+
+class Fonts:
+    def __init__(self):
+        families = set(QFontDatabase.families())
+        self.uyghur = next((f for f in UYGHUR_FONTS if f in families), "")
+        # Microsoft Uighur draws its letters small; Terjiman, Voice Clone and T-Player enlarge it the same way.
+        self.scale = 1.45 if self.uyghur == "Microsoft Uighur" else 1.0
+        self.mono_family = next((f for f in MONO_FAMILIES if f in families), "")
+
+    def text(self, text: str, size: float) -> QFont:
+        """The font for a piece of text: a Uyghur font when it is Uyghur, otherwise Segoe UI."""
+        if self.uyghur and UYGHUR_LETTERS.search(text or ""):
+            font = QFont(self.uyghur)
+            font.setPointSizeF(size * self.scale)
+        else:
+            font = QFont(UI_FAMILY)
+            font.setPointSizeF(size)
+        return font
+
+    def ui(self, lang: str, size: float = 10.0) -> QFont:
+        return self.text("ە" if lang == "ug" else "", size)
+
+    def mono(self, size: float = 9.5) -> QFont:
+        font = QFont(self.mono_family) if self.mono_family else QFont()
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        font.setPointSizeF(size)
+        return font
+
+
+@functools.lru_cache(maxsize=None)
+def glyph_family() -> str:
+    families = set(QFontDatabase.families())
+    return next((f for f in GLYPH_FAMILIES if f in families), "")
+
+
+def glyph_pixmap(glyph: str, px: int, color: str) -> QPixmap:
+    pixmap = QPixmap(px, px)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    font = QFont(glyph_family())
+    font.setPixelSize(px)
+    painter.setFont(font)
+    painter.setPen(QColor(color))
+    painter.drawText(QRect(0, 0, px, px), Qt.AlignmentFlag.AlignCenter, glyph)
+    painter.end()
+    return pixmap
+
+
+@functools.lru_cache(maxsize=None)
+def glyph_icon(glyph: str, color: str = GREY, on: str = "") -> QIcon:
+    """An icon drawn from the Windows icon font (Segoe MDL2 Assets): white under the mouse, `on` when checked."""
+    icon = QIcon()
+    for px in (16, 20, 24, 32, 40):
+        icon.addPixmap(glyph_pixmap(glyph, px, color), QIcon.Mode.Normal, QIcon.State.Off)
+        icon.addPixmap(glyph_pixmap(glyph, px, WHITE), QIcon.Mode.Active, QIcon.State.Off)
+        if on:
+            icon.addPixmap(glyph_pixmap(glyph, px, on), QIcon.Mode.Normal, QIcon.State.On)
+            icon.addPixmap(glyph_pixmap(glyph, px, on), QIcon.Mode.Active, QIcon.State.On)
+    return icon
+
+
+def icon_button(glyph: str, tip: str = "", text: str = "", checkable: bool = False, color: str = GREY) -> QToolButton:
+    button = QToolButton()
+    button.setIcon(glyph_icon(glyph, color, BLUE if checkable else ""))
+    button.setIconSize(QSize(16, 16))
+    button.setToolTip(tip)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.setAutoRaise(True)
+    button.setCheckable(checkable)
+    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    if text:
+        button.setText(text)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    return button
+
+
+def plain_label(name: str = "", wrap: bool = False) -> QLabel:
+    label = QLabel()
+    label.setTextFormat(Qt.TextFormat.PlainText)     # people's own text is never read as HTML
+    label.setWordWrap(wrap)
+    if name:
+        label.setObjectName(name)
+    return label
+
+
+def lead_alignment() -> Qt.AlignmentFlag:
+    """Text in a row starts on the side the app reads from (left in English, right in Uyghur and Arabic), whatever
+    its own language, so it stays next to its checkbox or time. The text itself still runs in its own direction."""
+    side = Qt.AlignmentFlag.AlignRight if QGuiApplication.layoutDirection() == RTL else Qt.AlignmentFlag.AlignLeft
+    return side | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter
+
+
+def isolate(text: str) -> str:
+    """Keeps the dots and brackets at the ends of a text in place when it sits in a list of the other direction."""
+    mark = "‏" if is_rtl(text) else "‎"
+    return mark + text + mark
+
+
+def show_text(label: QLabel, text: str, fonts: Fonts, size: float) -> None:
+    """Puts text in a label with the right font and direction for its language."""
+    label.setText(text)                       # a plain-text label runs right-to-left by itself when the text does
+    label.setFont(fonts.text(text, size))
+    label.setLayoutDirection(RTL if is_rtl(text) else LTR)
+    label.setAlignment(lead_alignment())
+
+
+def fit_input(edit: QLineEdit, fonts: Fonts, size: float, lang: str, turn: bool = True) -> None:
+    """Direction and font of a text box follow what is typed (or the app's language while it is empty).
+    turn=False keeps the box in the app's direction (the search box: its icons stay where they are)."""
+    text = edit.text()
+    rtl = is_rtl(text) if text.strip() and turn else lang in RTL_LANGUAGES
+    uyghur = bool(UYGHUR_LETTERS.search(text)) or (not text.strip() and lang == "ug")
+    edit.setLayoutDirection(RTL if rtl else LTR)
+    edit.setFont(fonts.text("ە" if uyghur else "", size))
+
+
+def first_line(text: str) -> tuple[str, bool]:
+    """The first line that has something on it, and whether more lines follow."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    return (lines[0] if lines else ""), len(lines) > 1
+
+
+def plain_tip(text: str, limit: int = 800) -> str:
+    """A tooltip that shows text exactly as it is (a tooltip would read <tags> as HTML)."""
+    text = text if len(text) <= limit else text[:limit] + " …"
+    return "<p style='white-space:pre-wrap'>" + html.escape(text) + "</p>"
+
+
+def restyle(widget: QWidget, **properties) -> None:
+    for name, value in properties.items():
+        widget.setProperty(name, value)
+    widget.style().unpolish(widget)
+    widget.style().polish(widget)
+
+
+def after(parent: QObject, ms: int, job) -> QTimer:
+    """Runs job() once after ms, unless parent is gone by then."""
+    timer = QTimer(parent)
+    timer.setSingleShot(True)
+    timer.timeout.connect(job)
+    timer.timeout.connect(timer.deleteLater)
+    timer.start(ms)
+    return timer
+
+
+def to_text(data: QByteArray) -> str:
+    return bytes(data.toBase64()).decode("ascii")
+
+
+def from_text(text: str) -> QByteArray:
+    return QByteArray.fromBase64(text.encode("ascii"))
+
+
+def qdate(day: dt.date) -> QDate:
+    return QDate(day.year, day.month, day.day)
+
+
+def parse_shortcut(text: str) -> tuple[int, int] | None:
+    sequence = QKeySequence.fromString(text or "", QKeySequence.SequenceFormat.PortableText)
+    if sequence.count() != 1:
+        return None
+    combination = sequence[0]
+    key = combination.key()
+    key = key.value if hasattr(key, "value") else int(key)
+    mods = combination.keyboardModifiers()
+    km = Qt.KeyboardModifier
+    return keys.shortcut_to_windows(key, bool(mods & km.ControlModifier), bool(mods & km.ShiftModifier),
+                                    bool(mods & km.AltModifier), bool(mods & km.MetaModifier))
+
+
+def shortcut_label(text: str) -> str:
+    return QKeySequence.fromString(text or "", QKeySequence.SequenceFormat.PortableText).toString(
+        QKeySequence.SequenceFormat.NativeText)
+
+
+# ---------------------------------------------------------------- the clipboard
+
+WIN_MIME = 'application/x-qt-windows-mime;value="{}"'
+PRIVATE_MARKS = ("ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore")
+
+
+def is_private(mime: QMimeData) -> bool:
+    """True for copies that ask not to be kept: password managers (and T-Notes' own secrets) mark them."""
+    for name in mime.formats():
+        if any(mark in name for mark in PRIVATE_MARKS):
+            return True
+        if "CanIncludeInClipboardHistory" in name:
+            data = bytes(mime.data(name))
+            if len(data) >= 4 and int.from_bytes(data[:4], "little") == 0:
+                return True
+    return False
+
+
+def clipboard_mime(text: str, secret: bool) -> QMimeData:
+    mime = QMimeData()
+    mime.setText(text)
+    if secret and IS_WINDOWS:
+        # The same marks password managers use: not in Win+V history, not synced, not kept by clipboard tools.
+        zero = QByteArray(b"\x00\x00\x00\x00")
+        mime.setData(WIN_MIME.format("ExcludeClipboardContentFromMonitorProcessing"), QByteArray(b"\x01"))
+        mime.setData(WIN_MIME.format("CanIncludeInClipboardHistory"), zero)
+        mime.setData(WIN_MIME.format("CanUploadToCloudClipboard"), zero)
+    return mime
+
+
+# ---------------------------------------------------------------- the look (the same dark colours as Terjiman)
+
+STYLE = """
+QWidget#main, QDialog { background: #1b1c22; }
+QLabel { color: #f4f4f7; }
+QLabel#muted, QLabel#empty, QLabel#time { color: #8a8d99; }
+QLabel#chip { color: #9da0ab; background: #24252d; border: 1px solid #30313a; border-radius: 9px; padding: 2px 9px; }
+QLabel#tag { color: #66c2ff; }
+QLabel#error { color: #ff8a80; }
+QLabel#toast { color: #ffffff; background: #0d3a5c; border: 1px solid #0099ff; border-radius: 10px; padding: 7px 14px; }
+QLabel[done="true"] { color: #6d707b; }
+QLabel#codePreview { color: #b9bcc7; }
+QFrame#card { background: #22232a; border: 1px solid #30313a; border-radius: 12px; }
+QWidget#row { background: transparent; border: none; border-bottom: 1px solid #2b2c34; }
+QWidget#row:hover { background: #272932; }
+QScrollArea, QWidget#rowBox { background: transparent; border: none; }
+QLineEdit, QPlainTextEdit, QTextEdit, QKeySequenceEdit { background: #141519; color: #f4f4f7; border: 1px solid #30313a;
+    border-radius: 8px; padding: 5px 8px; selection-background-color: #0099ff; selection-color: #ffffff; }
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus { border-color: #0099ff; }
+QListWidget { background: transparent; border: none; color: #f4f4f7; outline: 0; }
+QListWidget::item { padding: 6px 6px; border-radius: 6px; margin: 1px 0; }
+QListWidget::item:selected { background: #0d3a5c; color: #ffffff; }
+QListWidget::item:hover:!selected { background: #272932; }
+QToolButton { color: #c9cbd3; background: transparent; border: none; padding: 3px 5px; border-radius: 6px; }
+QToolButton:hover { background: #30313a; color: #ffffff; }
+QToolButton:checked { background: #0d3a5c; }
+QToolButton#copyButton { border: 1px solid #3a3b45; padding: 2px 8px; }
+QToolButton#copyButton:hover { border-color: #0099ff; }
+QToolButton#link { color: #66c2ff; padding: 2px 6px; }
+QToolButton::menu-indicator { image: none; width: 0px; }
+QPushButton { background: #24252d; color: #f4f4f7; border: 1px solid #3a3b45; border-radius: 6px; padding: 5px 14px; }
+QPushButton:hover { border-color: #0099ff; }
+QPushButton#primary { background: #0099ff; border-color: #0099ff; color: #ffffff; }
+QPushButton#primary:hover { background: #1aa3ff; }
+QPushButton#flat { background: transparent; border: none; color: #66c2ff; padding: 2px 0px; }
+QSplitter::handle { background: transparent; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px 1px; }
+QScrollBar::handle:vertical { background: #3a3b45; border-radius: 4px; min-height: 28px; }
+QScrollBar::handle:vertical:hover { background: #4a4c57; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+"""
+
+
+def apply_palette(app: QApplication) -> None:
+    """Dark colours for menus, dialogs and tooltips (the same as Terjiman and T-Player)."""
+    role, group = QPalette.ColorRole, QPalette.ColorGroup
+    colours = {role.Window: "#1b1c22", role.WindowText: "#f4f4f7", role.Base: "#141519",
+               role.AlternateBase: "#22232a", role.ToolTipBase: "#24252d", role.ToolTipText: "#f4f4f7",
+               role.Text: "#f4f4f7", role.Button: "#24252d", role.ButtonText: "#f4f4f7", role.BrightText: "#ffffff",
+               role.Highlight: "#0099ff", role.HighlightedText: "#ffffff", role.Light: "#3a3b45",
+               role.Midlight: "#30313a", role.Mid: "#2a2b33", role.Dark: "#101114", role.Shadow: "#000000",
+               role.PlaceholderText: "#8a8d99", role.Link: "#66c2ff"}
+    palette = QPalette()
+    for r, colour in colours.items():
+        palette.setColor(r, QColor(colour))
+    for r in (role.WindowText, role.Text, role.ButtonText):
+        palette.setColor(group.Disabled, r, QColor("#6d707b"))
+    app.setPalette(palette)
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", ctypes.c_ulong), ("Data2", ctypes.c_ushort), ("Data3", ctypes.c_ushort),
+                ("Data4", ctypes.c_ubyte * 8)]
+
+    def __init__(self, text: str):
+        super().__init__()
+        ctypes.oledll.ole32.CLSIDFromString(ctypes.c_wchar_p("{" + text + "}"), ctypes.byref(self))
+
+
+class _PROPERTYKEY(ctypes.Structure):
+    _fields_ = [("fmtid", _GUID), ("pid", ctypes.c_ulong)]
+
+
+class _PROPVARIANT(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort), ("r3", ctypes.c_ushort),
+                ("value", ctypes.c_wchar_p), ("pad", ctypes.c_void_p)]
+
+
+def set_taskbar_identity(widget: QWidget) -> None:
+    """Shows the window on the taskbar as T-Notes with its own icon (not as Python), and makes pinning it pin
+    T-Notes.exe. The same as Terjiman and T-Player do."""
+    values = ((5, APP_ID), (2, subprocess.list2cmdline(launch_command())), (4, APP_NAME), (3, f"{ICON_PATH},0"))
+    shell32 = ctypes.windll.shell32         # 5 ID, 2 RelaunchCommand, 4 RelaunchDisplayName, 3 RelaunchIcon
+    shell32.SHGetPropertyStoreForWindow.argtypes = [ctypes.c_void_p, ctypes.POINTER(_GUID),
+                                                    ctypes.POINTER(ctypes.c_void_p)]
+    store = ctypes.c_void_p()
+    if shell32.SHGetPropertyStoreForWindow(int(widget.winId()), _GUID("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"),
+                                           ctypes.byref(store)) != 0 or not store:
+        return
+    vtable = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    set_value = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_PROPERTYKEY),
+                                   ctypes.POINTER(_PROPVARIANT))(vtable[6])
+    commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtable[7])
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtable[2])
+    fmtid = _GUID("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3")   # System.AppUserModel.*
+    try:
+        for pid, text in values:
+            variant = _PROPVARIANT()
+            variant.vt = 31  # VT_LPWSTR
+            variant.value = text
+            set_value(store, ctypes.byref(_PROPERTYKEY(fmtid, pid)), ctypes.byref(variant))
+        commit(store)
+    finally:
+        release(store)
+
+
+def set_dark_title_bar(widget: QWidget) -> None:
+    on = ctypes.c_int(1)
+    for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (19 on older Windows 10 builds)
+        try:
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(int(widget.winId())), attribute,
+                                                          ctypes.byref(on), ctypes.sizeof(on)) == 0:
+                return
+        except OSError:
+            return
+
+
+def windows_touches(widget: QWidget, taskbar: bool = True) -> None:
+    """Dark title bar (and taskbar identity for the main window). Cosmetic, never fatal."""
+    if not IS_WINDOWS:
+        return
+    for step in (set_dark_title_bar, set_taskbar_identity) if taskbar else (set_dark_title_bar,):
+        try:
+            step(widget)
+        except Exception as error:  # noqa: BLE001
+            log(f"{step.__name__} failed: {error}")
+
+
+# ---------------------------------------------------------------- small widgets
+
+class LineEdit(QLineEdit):
+    """A text box that can tell when Esc is pressed (to cancel an edit) or when it loses the focus."""
+    escapePressed = Signal()
+    focusLost = Signal()
+
+    def __init__(self, catch_escape: bool = False):
+        super().__init__()
+        self.catch_escape = catch_escape
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.catch_escape:
+            self.escapePressed.emit()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.focusLost.emit()
+
+
+class ElidedLabel(QLabel):
+    """One line of text that ends in … when it doesn't fit."""
+
+    def __init__(self, name: str = ""):
+        super().__init__()
+        if name:
+            self.setObjectName(name)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._full = ""
+
+    def set_full(self, text: str) -> None:
+        self._full = text
+        self.setText(text)
+        self.update()
+
+    def full(self) -> str:
+        return self._full
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(24, super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
+        painter.setFont(self.font())
+        rect = self.contentsRect()
+        text = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, rect.width())
+        # A painter runs text in the app's direction; this text runs in its own (a command stays left-to-right
+        # in the Uyghur window, with the … at its end).
+        direction = Qt.TextFlag.TextForceRightToLeft if is_rtl(self._full) else Qt.TextFlag.TextForceLeftToRight
+        painter.drawText(rect, self.alignment().value | direction.value, text)
+        painter.end()
+
+
+class UyghurHighlighter(QSyntaxHighlighter):
+    """Shows Uyghur words in a Uyghur font (bigger, as Microsoft Uighur draws small) inside notes that mix Uyghur
+    and English. Only the look changes: the note itself stays plain text."""
+
+    def __init__(self, document, fonts: Fonts, size: float):
+        super().__init__(document)
+        self.fonts = fonts
+        self.uyghur = QTextCharFormat()
+        self.set_size(size)
+
+    def set_size(self, size: float) -> None:
+        self.uyghur = QTextCharFormat()
+        self.uyghur.setFont(self.fonts.text("ە", size))
+        self.rehighlight()
+
+    def highlightBlock(self, text: str) -> None:
+        if not self.fonts.uyghur or not UYGHUR_LETTERS.search(text):
+            return
+        for run in ARABIC_RUN.finditer(text):
+            self.setFormat(run.start(), run.end() - run.start(), self.uyghur)
+
+
+class RowList(QScrollArea):
+    """A scrolling column of rows (tasks, codes, copied texts), with a hint when it is empty."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.box = QWidget()
+        self.box.setObjectName("rowBox")
+        self.rows = QVBoxLayout(self.box)
+        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setSpacing(0)
+        self.rows.addStretch(1)
+        self.setWidget(self.box)
+        self.empty = plain_label("empty", wrap=True)
+        self.empty.setParent(self.box)
+        self.empty.setContentsMargins(8, 14, 8, 8)
+        self.empty.hide()
+
+    def set_rows(self, widgets: list[QWidget], empty_text: str = "") -> None:
+        keep = self.verticalScrollBar().value()
+        while self.rows.count() > 1:        # the stretch at the end stays
+            widget = self.rows.takeAt(0).widget()
+            if widget is self.empty:
+                widget.hide()
+            elif widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        for index, widget in enumerate(widgets):
+            self.rows.insertWidget(index, widget)
+        if not widgets and empty_text:
+            self.empty.setText(empty_text)
+            self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.rows.insertWidget(0, self.empty)
+            self.empty.show()
+        QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(keep))
+
+    def scroll_to_end(self) -> None:
+        QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(self.verticalScrollBar().maximum()))
+
+
+class Row(QWidget):
+    """One line in a card. Some buttons only show while the mouse is over it (the row keeps their space)."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("row")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._hover: list[QWidget] = []
+
+    def on_hover(self, widget: QWidget) -> None:
+        policy = widget.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        widget.setSizePolicy(policy)
+        widget.hide()
+        self._hover.append(widget)
+
+    def enterEvent(self, event):
+        for widget in self._hover:
+            widget.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        for widget in self._hover:
+            widget.hide()
+        super().leaveEvent(event)
+
+
+# ---------------------------------------------------------------- dialogs
+
+class Dialog(QDialog):
+    """A small dark dialog in the app's language and direction."""
+
+    def __init__(self, owner: "TNotes", title: str, parent: QWidget | None = None):
+        super().__init__(parent or (owner.window if owner.window.isVisible() else None))
+        self.owner = owner
+        self.setWindowTitle(title)
+        self.setLayoutDirection(QGuiApplication.layoutDirection())
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(18, 16, 18, 14)
+        self.body.setSpacing(8)
+        self.err = plain_label("error", wrap=True)
+        self.err.hide()
+        self._touched = False
+
+    def add_text(self, text: str, name: str = "") -> QLabel:
+        label = plain_label(name, wrap=True)
+        show_text(label, text, self.owner.fonts, 10)
+        self.body.addWidget(label)
+        return label
+
+    def add_field(self, label_text: str, password: bool = False, value: str = "") -> LineEdit:
+        self.add_text(label_text, "muted")
+        edit = LineEdit()
+        edit.setText(value)
+        if password:
+            edit.setEchoMode(QLineEdit.EchoMode.Password)
+            edit.setLayoutDirection(LTR)
+        else:
+            refit = lambda: fit_input(edit, self.owner.fonts, 10.5, self.owner.lang)  # noqa: E731
+            edit.textChanged.connect(refit)
+            refit()
+        edit.textChanged.connect(lambda: self.show_error(""))
+        self.body.addWidget(edit)
+        return edit
+
+    def add_buttons(self, ok_text: str, cancel_text: str = "") -> QPushButton:
+        row = QHBoxLayout()
+        row.addStretch(1)
+        if cancel_text:
+            cancel = QPushButton(cancel_text)
+            cancel.clicked.connect(self.reject)
+            row.addWidget(cancel)
+        ok = QPushButton(ok_text)
+        ok.setObjectName("primary")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        row.addWidget(ok)
+        self.body.addSpacing(6)
+        self.body.addLayout(row)
+        return ok
+
+    def show_error(self, text: str) -> None:
+        if text:
+            show_text(self.err, text, self.owner.fonts, 9.5)
+        self.err.setVisible(bool(text))
+
+    def showEvent(self, event):
+        if not self._touched:
+            self._touched = True
+            windows_touches(self, taskbar=False)
+        super().showEvent(event)
+
+
+def ask(owner: "TNotes", question: str, yes: str, parent: QWidget | None = None) -> bool:
+    dialog = Dialog(owner, APP_NAME, parent)
+    dialog.setMinimumWidth(380)
+    dialog.add_text(question)
+    dialog.add_buttons(yes, owner.t("cancel"))
+    return dialog.exec() == QDialog.DialogCode.Accepted
+
+
+class PinDialog(Dialog):
+    """mode "new" (make the first PIN), "enter" (unlock) or "change"."""
+
+    def __init__(self, owner: "TNotes", mode: str):
+        t = owner.t
+        super().__init__(owner, {"new": t("pin_new_title"), "enter": t("pin_enter_title"),
+                                 "change": t("pin_change")}[mode])
+        self.mode = mode
+        self.setMinimumWidth(420)
+        if mode in ("new", "enter"):
+            self.add_text(t("pin_new_text" if mode == "new" else "pin_enter_text"))
+        self.old = self.add_field(t("pin_old"), password=True) if mode == "change" else None
+        self.pin = self.add_field(t("pin"), password=True)
+        self.again = self.add_field(t("pin_again"), password=True) if mode != "enter" else None
+        self.body.addWidget(self.err)
+        if mode == "enter":
+            forgot = QPushButton(t("pin_forgot"))
+            forgot.setObjectName("flat")
+            forgot.setCursor(Qt.CursorShape.PointingHandCursor)
+            forgot.setAutoDefault(False)
+            forgot.clicked.connect(self.forgot)
+            self.body.addWidget(forgot, 0, Qt.AlignmentFlag.AlignLeading)
+        self.add_buttons(t("ok"), t("cancel"))
+        (self.old or self.pin).setFocus()
+
+    def accept(self):
+        t, vault = self.owner.t, self.owner.vault
+        if self.mode == "enter":
+            if vault.unlock(self.pin.text()):
+                super().accept()
+            else:
+                self.pin.clear()
+                self.show_error(t("pin_wrong"))
+                self.pin.setFocus()
+            return
+        if self.mode == "change" and not vault.unlock(self.old.text()):
+            self.old.clear()
+            self.show_error(t("pin_wrong"))
+            self.old.setFocus()
+            return
+        pin = self.pin.text()
+        if len(pin) < vt.MIN_PIN:
+            self.show_error(t("pin_short"))
+            self.pin.setFocus()
+            return
+        if pin != self.again.text():
+            self.again.clear()
+            self.show_error(t("pin_mismatch"))
+            self.again.setFocus()
+            return
+        try:
+            if self.mode == "new":
+                vault.create(pin)
+            else:
+                vault.change(pin)
+                self.owner.toast(t("pin_changed"))
+        except (OSError, ValueError) as error:
+            log(f"PIN not saved: {error}")
+            self.show_error(str(error))
+            return
+        super().accept()
+
+    def forgot(self):
+        owner = self.owner
+        count = len(owner.store.locked_codes())
+        if ask(owner, owner.t("pin_reset_confirm", count=count), owner.t("delete"), parent=self):
+            owner.vault.reset()
+            self.reject()
+            owner.window.codes.refresh()
+            owner.toast(owner.t("pin_reset_done"), 7000)
+
+
+class CodeDialog(Dialog):
+    """Add or edit a code: a name, the code itself, and whether it is a secret locked with the PIN."""
+
+    def __init__(self, owner: "TNotes", title: str = "", body: str = "", secret: bool = False, new: bool = True):
+        t = owner.t
+        super().__init__(owner, t("code_dialog_new") if new else t("code_dialog_edit"))
+        self.resize(500, 380)
+        self.name = self.add_field(t("code_name"), value=title)
+        self.name.setPlaceholderText(t("code_name_ph"))
+        self.add_text(t("code_text"), "muted")
+        self.code = QPlainTextEdit()
+        self.code.setFont(owner.fonts.mono(10))
+        self.code.setLayoutDirection(LTR)
+        self.code.setPlaceholderText(t("code_text_ph"))
+        self.code.setPlainText(body)
+        self.code.setMinimumHeight(120)
+        self.code.setTabChangesFocus(True)
+        self.code.textChanged.connect(lambda: self.show_error(""))
+        self.body.addWidget(self.code, 1)
+        self.secret = QCheckBox(t("code_secret"))
+        self.secret.setChecked(secret)
+        self.secret.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.body.addWidget(self.secret)
+        self.body.addWidget(self.err)
+        self.add_buttons(t("save"), t("cancel"))
+        (self.code if title and not body else self.name).setFocus()
+
+    def accept(self):
+        name, code = self.name.text().strip(), self.code.toPlainText().rstrip("\r\n")
+        if not code.strip() or (not name and self.secret.isChecked()):
+            self.show_error(self.owner.t("code_missing"))
+            return
+        if not name:
+            self.name.setText(first_line(code)[0][:40])
+        super().accept()
+
+    def values(self) -> tuple[str, str, bool]:
+        return self.name.text().strip(), self.code.toPlainText().rstrip("\r\n"), self.secret.isChecked()
+
+
+class ShortcutDialog(Dialog):
+    def __init__(self, owner: "TNotes"):
+        super().__init__(owner, owner.t("shortcut_title"))
+        self.setMinimumWidth(400)
+        self.add_text(owner.t("shortcut_text"))
+        self.keys = QKeySequenceEdit(QKeySequence.fromString(owner.settings.get("shortcut"),
+                                                             QKeySequence.SequenceFormat.PortableText))
+        self.keys.setMaximumSequenceLength(1)
+        self.keys.setLayoutDirection(LTR)
+        self.keys.keySequenceChanged.connect(lambda: self.show_error(""))
+        self.body.addWidget(self.keys)
+        self.body.addWidget(self.err)
+        self.add_buttons(owner.t("save"), owner.t("cancel"))
+        self.keys.setFocus()
+
+    def accept(self):
+        text = self.keys.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+        problem = self.owner.try_shortcut(text)
+        if problem:
+            self.show_error(self.owner.t("shortcut_invalid") if problem == "invalid"
+                            else self.owner.t("shortcut_taken", key=shortcut_label(text)))
+            return
+        super().accept()
+
+
+# ---------------------------------------------------------------- the four cards
+
+class Card(QFrame):
+    """A rounded box with a title row (icon, title, a small extra text, buttons, show-only-this) and content."""
+
+    def __init__(self, owner: "TNotes", name: str, glyph: str):
+        super().__init__()
+        self.owner, self.name = owner, name
+        self.setObjectName("card")
+        self.box = QVBoxLayout(self)
+        self.box.setContentsMargins(14, 10, 10, 12)
+        self.box.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(2)
+        self.icon = QLabel()
+        self.icon.setPixmap(glyph_icon(glyph, LIGHT_BLUE).pixmap(18, 18))
+        self.title = QLabel()
+        self.title.setObjectName("cardTitle")
+        self.extra = QLabel()
+        self.extra.setObjectName("muted")
+        head.addWidget(self.icon)
+        head.addSpacing(8)
+        head.addWidget(self.title)
+        head.addSpacing(8)
+        head.addWidget(self.extra)
+        head.addStretch(1)
+        self.tools = QHBoxLayout()
+        self.tools.setSpacing(2)
+        head.addLayout(self.tools)
+        self.expand = icon_button(G["expand"])
+        self.expand.clicked.connect(lambda: owner.window.toggle_expanded(self.name))
+        head.addWidget(self.expand)
+        self.box.addLayout(head)
+        self._refresh_pending = False
+
+    def retranslate(self) -> None:
+        self.title.setFont(self.owner.title_font())
+        self.extra.setFont(self.owner.fonts.ui(self.owner.lang, 9))
+        self.show_expanded(bool(self.owner.window.expanded) if hasattr(self.owner, "window") else False)
+
+    def show_expanded(self, expanded: bool) -> None:
+        self.expand.setIcon(glyph_icon(G["collapse" if expanded else "expand"]))
+        self.expand.setToolTip(self.owner.t("show_all" if expanded else "show_one"))
+
+    def refresh(self) -> None:
+        pass
+
+    def refresh_later(self) -> None:
+        """Rebuilds the rows once the current click or key press is over (a row can't delete itself mid-click)."""
+        if not self._refresh_pending:
+            self._refresh_pending = True
+            QTimer.singleShot(0, self._do_refresh)
+
+    def _do_refresh(self) -> None:
+        self._refresh_pending = False
+        self.refresh()
+
+
+class TaskRow(Row):
+    def __init__(self, card: "TodayCard", task, show_day: bool):
+        super().__init__()
+        self.card, self.owner, self.task = card, card.owner, task
+        self._editor: LineEdit | None = None
+        t = self.owner.t
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 4, 4, 4)
+        layout.setSpacing(8)
+        self.check = QCheckBox()
+        self.check.setChecked(bool(task["done"]))
+        self.check.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check.toggled.connect(lambda on: card.set_done(task["id"], on))
+        layout.addWidget(self.check)
+        self.label = plain_label("taskText", wrap=True)
+        show_text(self.label, task["text"], self.owner.fonts, 10.5)
+        if task["done"]:
+            font = self.label.font()
+            font.setStrikeOut(True)
+            self.label.setFont(font)
+            restyle(self.label, done=True)
+        layout.addWidget(self.label, 1)
+        tag = ""
+        if show_day:
+            tag = self.owner.short_day(dt.date.fromisoformat(task["day"]))
+        elif task["moved_from"]:
+            first = qdate(dt.date.fromisoformat(task["moved_from"]))
+            tag = t("moved_from", day=self.owner.qlocale.toString(first, t("short_date_format")))
+        if tag:
+            label = plain_label("tag")
+            label.setText(tag)
+            label.setFont(self.owner.fonts.ui(self.owner.lang, 8.5))
+            layout.addWidget(label)
+        self.remove = icon_button(G["delete"], t("delete"))
+        self.remove.clicked.connect(lambda: card.delete(task["id"]))
+        layout.addWidget(self.remove)
+        self.on_hover(self.remove)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
+
+    def mouseDoubleClickEvent(self, event):
+        self.edit()
+
+    def edit(self) -> None:
+        if self._editor is not None:
+            return
+        editor = LineEdit(catch_escape=True)
+        editor.setText(self.task["text"])
+        fit_input(editor, self.owner.fonts, 10.5, self.owner.lang)
+        self.layout().replaceWidget(self.label, editor)
+        self.label.hide()
+        self._editor = editor
+        editor.returnPressed.connect(self._finish)
+        editor.focusLost.connect(self._finish)
+        editor.escapePressed.connect(self._cancel)
+        editor.setFocus()
+        editor.selectAll()
+
+    def _finish(self) -> None:
+        if self._editor is None:
+            return
+        text = self._editor.text().strip()
+        self._editor = None
+        if text and text != self.task["text"]:
+            self.card.rename(self.task["id"], text)
+        else:
+            self.card.refresh_later()
+
+    def _cancel(self) -> None:
+        self._editor = None
+        self.card.refresh_later()
+
+    def _menu(self, pos) -> None:
+        t = self.owner.t
+        today = dt.date.today()
+        day = dt.date.fromisoformat(self.task["day"])
+        menu = QMenu(self)
+        menu.setLayoutDirection(QGuiApplication.layoutDirection())
+        menu.addAction(t("edit"), self.edit)
+        if day <= today:
+            menu.addAction(t("move_tomorrow"), lambda: self.card.move(self.task["id"], today + dt.timedelta(days=1)))
+        if day != today:
+            menu.addAction(t("move_today"), lambda: self.card.move(self.task["id"], today))
+        menu.addSeparator()
+        menu.addAction(t("delete"), lambda: self.card.delete(self.task["id"]))
+        menu.exec(self.mapToGlobal(pos))
+
+
+class TodayCard(Card):
+    """The plan for one day (today unless you step to another day), or every matching task while searching."""
+
+    def __init__(self, owner: "TNotes"):
+        super().__init__(owner, "today", G["calendar"])
+        self.day = dt.date.today()
+        self.prev = icon_button(G["left"])
+        self.prev.clicked.connect(lambda: self.go(-1))
+        self.home = QToolButton()
+        self.home.setObjectName("link")
+        self.home.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.home.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.home.clicked.connect(lambda: self.go(0))
+        self.next = icon_button(G["right"])
+        self.next.clicked.connect(lambda: self.go(1))
+        for button in (self.prev, self.home, self.next):
+            self.tools.addWidget(button)
+        self.list = RowList()
+        self.box.addWidget(self.list, 1)
+        self.input = LineEdit()
+        self.input.setObjectName("addTask")
+        self.input.returnPressed.connect(self.add)
+        self.input.textChanged.connect(lambda: fit_input(self.input, owner.fonts, 10.5, owner.lang))
+        self.box.addWidget(self.input)
+
+    def retranslate(self) -> None:
+        super().retranslate()
+        t = self.owner.t
+        rtl = QGuiApplication.layoutDirection() == RTL
+        self.prev.setIcon(glyph_icon(G["right"] if rtl else G["left"]))
+        self.next.setIcon(glyph_icon(G["left"] if rtl else G["right"]))
+        self.prev.setToolTip(t("prev_day"))
+        self.next.setToolTip(t("next_day"))
+        self.home.setText(t("today"))
+        self.home.setToolTip(t("back_to_today"))
+        self.input.setPlaceholderText(t("add_task"))
+        fit_input(self.input, self.owner.fonts, 10.5, self.owner.lang)
+
+    def go(self, step: int) -> None:
+        self.day = dt.date.today() if step == 0 else self.day + dt.timedelta(days=step)
+        self.refresh()
+
+    def refresh(self) -> None:
+        o, t = self.owner, self.owner.t
+        today = dt.date.today()
+        searching = bool(o.query.strip())
+        self.prev.setVisible(not searching)
+        self.next.setVisible(not searching)
+        self.home.setVisible(not searching and self.day != today)
+        self.input.setVisible(not searching)
+        if searching:
+            tasks = o.store.search_tasks(o.query)
+            self.title.setText(t("plans"))
+            self.extra.setText(t("found", count=len(tasks)))
+            empty = ""
+        else:
+            tasks = o.store.tasks_for(self.day.isoformat())
+            self.title.setText(o.day_title(self.day))
+            done = sum(1 for task in tasks if task["done"])
+            self.extra.setText(t("tasks_done", done=done, total=len(tasks)) if tasks else "")
+            empty = t("no_tasks") if self.day >= today else t("no_tasks_other")
+        self.list.set_rows([TaskRow(self, task, searching) for task in tasks], empty)
+
+    def add(self) -> None:
+        text = self.input.text().strip()
+        if not text:
+            return
+        self.owner.store.add_task(self.day.isoformat(), text)
+        self.input.clear()
+        self.refresh()
+        self.list.scroll_to_end()
+
+    def set_done(self, task_id: int, done: bool) -> None:
+        self.owner.store.set_task_done(task_id, done)
+        self.refresh_later()
+
+    def rename(self, task_id: int, text: str) -> None:
+        self.owner.store.set_task_text(task_id, text)
+        self.refresh_later()
+
+    def move(self, task_id: int, day: dt.date) -> None:
+        self.owner.store.move_task(task_id, day.isoformat())
+        self.refresh_later()
+
+    def delete(self, task_id: int) -> None:
+        self.owner.store.delete_task(task_id)
+        self.refresh_later()
+
+
+class NotesCard(Card):
+    """A list of notes and the open note. A note's first line is its title; typing saves by itself."""
+
+    def __init__(self, owner: "TNotes"):
+        super().__init__(owner, "notes", G["note"])
+        self.new = icon_button(G["add"])
+        self.new.clicked.connect(self.new_note)
+        self.remove = icon_button(G["delete"])
+        self.remove.clicked.connect(self.delete_note)
+        self.tools.addWidget(self.new)
+        self.tools.addWidget(self.remove)
+        self.list = QListWidget()
+        self.list.setObjectName("noteList")
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.list.currentItemChanged.connect(self._picked)
+        # A QTextEdit (kept to plain text) lines up each paragraph on its own side: Uyghur right, English left.
+        self.editor = QTextEdit()
+        self.editor.setAcceptRichText(False)
+        self.editor.setObjectName("noteEditor")
+        self.highlighter = UyghurHighlighter(self.editor.document(), owner.fonts, 11)
+        self.editor.textChanged.connect(self._typed)
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(8)
+        self.split.addWidget(self.list)
+        self.split.addWidget(self.editor)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([170, 330])
+        self.box.addWidget(self.split, 1)
+        self.current: int | None = None
+        self._loading = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(700)
+        self._timer.timeout.connect(self.save)
+
+    def retranslate(self) -> None:
+        super().retranslate()
+        t = self.owner.t
+        self.title.setText(t("notes"))
+        self.new.setToolTip(t("new_note"))
+        self.remove.setToolTip(t("delete_note"))
+        self.editor.setPlaceholderText(t("note_placeholder"))
+        self.editor.setFont(self.owner.fonts.ui(self.owner.lang, 11) if not self.editor.toPlainText() else
+                            self.owner.fonts.text("", 11))
+        self._auto_direction()
+
+    def _auto_direction(self) -> None:
+        """Each paragraph of a note goes left-to-right or right-to-left by its own first letter."""
+        option = self.editor.document().defaultTextOption()
+        option.setTextDirection(Qt.LayoutDirection.LayoutDirectionAuto)
+        self.editor.document().setDefaultTextOption(option)
+
+    def _fill_item(self, item: QListWidgetItem, body: str) -> None:
+        title = first_line(body)[0][:80] or self.owner.t("empty_note")
+        item.setText(isolate(title))
+        item.setFont(self.owner.fonts.text(title, 10))
+        item.setTextAlignment(lead_alignment())
+
+    def _item_for(self, note_id: int | None) -> QListWidgetItem | None:
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == note_id:
+                return item
+        return None
+
+    def refresh(self) -> None:
+        self.save()
+        o, t = self.owner, self.owner.t
+        notes = o.store.notes(o.query)
+        self.title.setText(t("notes"))
+        self.extra.setText(t("found", count=len(notes)) if o.query.strip() else "")
+        self.list.blockSignals(True)
+        self.list.clear()
+        for note in notes:
+            item = QListWidgetItem()
+            self._fill_item(item, note["body"])
+            item.setData(Qt.ItemDataRole.UserRole, note["id"])
+            item.setToolTip(o.when(note["updated_at"]))
+            self.list.addItem(item)
+        keep = self._item_for(self.current) if self.current is not None else None
+        if keep is not None:
+            self.list.setCurrentItem(keep)
+        self.list.blockSignals(False)
+        if keep is None:
+            first = self.list.item(0)
+            if first is not None:
+                self.list.setCurrentItem(first)          # opens it (_picked)
+            else:
+                self._load(None)
+        self.remove.setEnabled(self.current is not None)
+
+    def _picked(self, item: QListWidgetItem | None, previous=None) -> None:
+        self.leave()
+        self._load(item.data(Qt.ItemDataRole.UserRole) if item is not None else None)
+
+    def _load(self, note_id: int | None) -> None:
+        note = self.owner.store.note(note_id) if note_id is not None else None
+        self.current = note["id"] if note is not None else None
+        self._loading = True
+        self.editor.setPlainText(note["body"] if note is not None else "")
+        self._loading = False
+        self.editor.setFont(self.owner.fonts.text("", 11) if note is not None else
+                            self.owner.fonts.ui(self.owner.lang, 11))
+        self._auto_direction()
+        cursor = self.editor.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.editor.setTextCursor(cursor)
+        self.remove.setEnabled(self.current is not None)
+
+    def _typed(self) -> None:
+        if self._loading:
+            return
+        text = self.editor.toPlainText()
+        if self.current is None:
+            if not text.strip():
+                return
+            self.current = self.owner.store.add_note(text)
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, self.current)
+            self.list.blockSignals(True)
+            self.list.insertItem(0, item)
+            self.list.setCurrentItem(item)
+            self.list.blockSignals(False)
+            self.editor.setFont(self.owner.fonts.text("", 11))
+            self.remove.setEnabled(True)
+        item = self._item_for(self.current)
+        if item is not None:
+            self._fill_item(item, text)
+        self._timer.start()
+
+    def save(self) -> None:
+        self._timer.stop()
+        if self.current is not None and not self._loading:
+            self.owner.store.save_note(self.current, self.editor.toPlainText())
+
+    def leave(self) -> None:
+        """Saves the open note; a note left empty is removed."""
+        self.save()
+        if self.current is not None and not self.editor.toPlainText().strip():
+            self.owner.store.delete_note(self.current)
+            item = self._item_for(self.current)
+            if item is not None:
+                self.list.blockSignals(True)
+                self.list.takeItem(self.list.row(item))
+                self.list.blockSignals(False)
+            self.current = None
+
+    def new_note(self) -> None:
+        self.leave()
+        self.list.blockSignals(True)
+        self.list.setCurrentItem(None)
+        self.list.clearSelection()
+        self.list.blockSignals(False)
+        self._load(None)
+        self.editor.setFocus()
+
+    def delete_note(self) -> None:
+        if self.current is None:
+            return
+        o = self.owner
+        title = first_line(self.editor.toPlainText())[0][:60] or o.t("empty_note")
+        if not self.editor.toPlainText().strip() or ask(o, o.t("confirm_delete_note", title=title), o.t("delete")):
+            o.store.delete_note(self.current)
+            self.current = None
+            self.refresh()
+
+
+class CodeRow(Row):
+    def __init__(self, card: "CodesCard", code):
+        super().__init__()
+        self.card, self.owner, self.code = card, card.owner, code
+        self.locked = code["locked"] is not None
+        t, fonts = self.owner.t, self.owner.fonts
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 5, 4, 5)
+        layout.setSpacing(8)
+        if self.locked:
+            lock = QLabel()
+            lock.setPixmap(glyph_icon(G["lock"], "#e3b341").pixmap(14, 14))
+            lock.setToolTip(t("locked_tip"))
+            layout.addWidget(lock)
+        self.name = ElidedLabel("codeName")
+        self.name.set_full(code["title"])
+        self.name.setFont(fonts.text(code["title"], 10.5))
+        self.name.setAlignment(lead_alignment())
+        layout.addWidget(self.name, 2)
+        self.preview = ElidedLabel("codePreview")
+        self.preview.setFont(fonts.mono(9.5))
+        self.preview.setAlignment(lead_alignment())
+        layout.addWidget(self.preview, 3)
+        self.eye = None
+        if self.locked:
+            self.eye = icon_button(G["view"], t("show"), checkable=True)
+            self.eye.toggled.connect(self._reveal)
+            layout.addWidget(self.eye)
+        else:
+            self.setToolTip(plain_tip(code["body"]))
+        self.copy = icon_button(G["copy"], t("copy"), text=t("copy"))
+        self.copy.setObjectName("copyButton")
+        self.copy.clicked.connect(lambda: card.copy(self))
+        layout.addWidget(self.copy)
+        self.more = icon_button(G["more"], t("more"))
+        self.more.clicked.connect(self._menu)
+        layout.addWidget(self.more)
+        self._show_preview(None)
+
+    def _show_preview(self, secret: str | None) -> None:
+        if self.locked and secret is None:
+            self.preview.set_full("•" * 12)
+            return
+        line, more = first_line(secret if secret is not None else self.code["body"])
+        self.preview.set_full(line + ("  …" if more else ""))
+
+    def _reveal(self, on: bool) -> None:
+        if not on:
+            self._show_preview(None)
+            return
+
+        def show():
+            secret = self.owner.vault.decrypt(self.code["locked"])
+            self._show_preview(secret if secret is not None else "?")
+            after(self, SECRET_SHOW_MS, lambda: self.eye.setChecked(False))
+
+        if not self.owner.with_vault(show):
+            self.eye.blockSignals(True)
+            self.eye.setChecked(False)
+            self.eye.blockSignals(False)
+
+    def flash_copied(self) -> None:
+        self.copy.setText(self.owner.t("copied"))
+        self.copy.setIcon(glyph_icon(G["check"], GREEN))
+        after(self, COPIED_MS, self._unflash)
+
+    def _unflash(self) -> None:
+        self.copy.setText(self.owner.t("copy"))
+        self.copy.setIcon(glyph_icon(G["copy"]))
+
+    def mouseDoubleClickEvent(self, event):
+        self.card.edit(self.code["id"])
+
+    def _menu(self) -> None:
+        t = self.owner.t
+        menu = QMenu(self)
+        menu.setLayoutDirection(QGuiApplication.layoutDirection())
+        menu.addAction(t("edit"), lambda: self.card.edit(self.code["id"]))
+        if self.locked:
+            menu.addAction(t("unlock"), lambda: self.card.set_lock(self.code["id"], False))
+        else:
+            menu.addAction(t("lock"), lambda: self.card.set_lock(self.code["id"], True))
+        menu.addSeparator()
+        menu.addAction(t("delete"), lambda: self.card.delete(self.code["id"]))
+        menu.exec(self.more.mapToGlobal(self.more.rect().bottomLeft()))
+
+
+class CodesCard(Card):
+    def __init__(self, owner: "TNotes"):
+        super().__init__(owner, "codes", G["code"])
+        self.lock_now = icon_button(G["unlock"], color="#e3b341")
+        self.lock_now.clicked.connect(self.lock)
+        self.add = icon_button(G["add"])
+        self.add.clicked.connect(lambda: self.add_code())
+        self.tools.addWidget(self.lock_now)
+        self.tools.addWidget(self.add)
+        self.list = RowList()
+        self.box.addWidget(self.list, 1)
+
+    def retranslate(self) -> None:
+        super().retranslate()
+        t = self.owner.t
+        self.title.setText(t("codes"))
+        self.lock_now.setToolTip(t("lock_now"))
+        self.add.setToolTip(t("add_code"))
+
+    def refresh(self) -> None:
+        o, t = self.owner, self.owner.t
+        codes = o.store.codes(o.query)
+        self.title.setText(t("codes"))
+        self.extra.setText(t("found", count=len(codes)) if o.query.strip() else "")
+        self.list.set_rows([CodeRow(self, code) for code in codes], "" if o.query.strip() else t("no_codes"))
+        self.refresh_lock()
+
+    def refresh_lock(self) -> None:
+        self.lock_now.setVisible(self.owner.vault.is_unlocked())
+
+    def lock(self) -> None:
+        self.owner.vault.lock()
+        self.refresh()
+
+    def copy(self, row: CodeRow) -> None:
+        o = self.owner
+        code = o.store.code(row.code["id"])
+        if code is None:
+            return
+        if code["locked"] is None:
+            o.copy_text(code["body"])
+            row.flash_copied()
+            return
+
+        def copy_secret():
+            secret = o.vault.decrypt(code["locked"])
+            if secret is not None:
+                o.copy_text(secret, secret=True)
+                row.flash_copied()
+                o.toast(o.t("secret_copied"))
+            self.refresh_lock()
+
+        o.with_vault(copy_secret)
+
+    def add_code(self, title: str = "", body: str = "") -> None:
+        dialog = CodeDialog(self.owner, title, body, new=True)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.save(None, *dialog.values())
+
+    def edit(self, code_id: int) -> None:
+        o = self.owner
+        code = o.store.code(code_id)
+        if code is None:
+            return
+
+        def open_dialog(body: str):
+            dialog = CodeDialog(o, code["title"], body, code["locked"] is not None, new=False)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.save(code_id, *dialog.values())
+
+        if code["locked"] is None:
+            open_dialog(code["body"])
+        else:
+            o.with_vault(lambda: open_dialog(o.vault.decrypt(code["locked"]) or ""))
+
+    def save(self, code_id: int | None, title: str, body: str, secret: bool) -> None:
+        o = self.owner
+
+        def write(locked: bytes | None):
+            if code_id is None:
+                o.store.add_code(title, body, locked)
+            else:
+                o.store.update_code(code_id, title, body, locked)
+            self.refresh()
+
+        if secret:
+            o.with_vault(lambda: write(o.vault.encrypt(body)))
+        else:
+            write(None)
+
+    def set_lock(self, code_id: int, lock: bool) -> None:
+        o = self.owner
+        code = o.store.code(code_id)
+        if code is None:
+            return
+        if lock:
+            o.with_vault(lambda: (o.store.update_code(code_id, code["title"], "", o.vault.encrypt(code["body"])),
+                                  self.refresh()))
+        else:
+            def unlock():
+                plain = o.vault.decrypt(code["locked"])
+                if plain is not None:
+                    o.store.update_code(code_id, code["title"], plain, None)
+                self.refresh()
+            o.with_vault(unlock)
+
+    def delete(self, code_id: int) -> None:
+        o = self.owner
+        code = o.store.code(code_id)
+        if code is not None and ask(o, o.t("confirm_delete_code", name=code["title"]), o.t("delete")):
+            o.store.delete_code(code_id)
+            self.refresh_later()
+
+
+class ClipRow(Row):
+    def __init__(self, card: "ClipsCard", clip):
+        super().__init__()
+        self.card, self.owner, self.clip = card, card.owner, clip
+        t = self.owner.t
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 4, 4, 4)
+        layout.setSpacing(8)
+        when = plain_label("time")
+        when.setText(self.owner.when(clip["at"]))
+        when.setFont(self.owner.fonts.ui(self.owner.lang, 8.5))
+        layout.addWidget(when)
+        line, more = first_line(clip["text"])
+        self.text = ElidedLabel("clipText")
+        self.text.set_full(line + ("  …" if more else ""))
+        self.text.setFont(self.owner.fonts.text(line, 10))
+        self.text.setAlignment(lead_alignment())
+        layout.addWidget(self.text, 1)
+        self.setToolTip(plain_tip(clip["text"]))
+        self.copy = icon_button(G["copy"], t("copy"))
+        self.copy.clicked.connect(lambda: card.copy(clip))
+        self.keep = icon_button(G["save"], t("save_to_codes"))
+        self.keep.clicked.connect(lambda: card.save_to_codes(clip))
+        self.remove = icon_button(G["close"], t("delete"))
+        self.remove.clicked.connect(lambda: card.delete(clip["id"]))
+        for button in (self.copy, self.keep, self.remove):
+            layout.addWidget(button)
+        self.on_hover(self.remove)
+
+    def mouseDoubleClickEvent(self, event):
+        self.card.copy(self.clip)
+
+
+class ClipsCard(Card):
+    def __init__(self, owner: "TNotes"):
+        super().__init__(owner, "clips", G["clipboard"])
+        self.clear = icon_button(G["delete"])
+        self.clear.clicked.connect(self.clear_all)
+        self.tools.addWidget(self.clear)
+        self.list = RowList()
+        self.box.addWidget(self.list, 1)
+        self.dirty = False
+
+    def retranslate(self) -> None:
+        super().retranslate()
+        self.title.setText(self.owner.t("clipboard"))
+        self.clear.setToolTip(self.owner.t("clear_all"))
+
+    def refresh(self) -> None:
+        o, t = self.owner, self.owner.t
+        self.dirty = False
+        clips = o.store.clips(o.query)
+        keeping = bool(o.settings.get("keep_copies"))
+        self.title.setText(t("clipboard"))
+        if o.query.strip():
+            self.extra.setText(t("found", count=len(clips)))
+        else:
+            self.extra.setText("" if keeping else t("paused"))
+        self.clear.setVisible(bool(clips) and not o.query.strip())
+        empty = "" if o.query.strip() else (t("no_clips") if keeping else t("clips_paused"))
+        self.list.set_rows([ClipRow(self, clip) for clip in clips], empty)
+
+    def copy(self, clip) -> None:
+        o = self.owner
+        o.copy_text(clip["text"])
+        o.store.add_clip(clip["text"], o.settings.get("clip_limit"))     # it is the newest copy now
+        o.toast(o.t("copied"))
+        self.refresh_later()
+
+    def save_to_codes(self, clip) -> None:
+        self.owner.window.codes.add_code(first_line(clip["text"])[0][:40], clip["text"])
+
+    def delete(self, clip_id: int) -> None:
+        self.owner.store.delete_clip(clip_id)
+        self.refresh_later()
+
+    def clear_all(self) -> None:
+        o = self.owner
+        if ask(o, o.t("confirm_clear"), o.t("clear_all")):
+            o.store.clear_clips()
+            self.refresh_later()
+
+
+# ---------------------------------------------------------------- the window
+
+def make_splitter(orientation: Qt.Orientation, *widgets: QWidget) -> QSplitter:
+    splitter = QSplitter(orientation)
+    splitter.setChildrenCollapsible(False)
+    splitter.setHandleWidth(10)
+    for widget in widgets:
+        splitter.addWidget(widget)
+    return splitter
+
+
+class MainWindow(QWidget):
+    def __init__(self, owner: "TNotes"):
+        super().__init__()
+        self.owner = owner
+        self.expanded = ""
+        self._states: list[QByteArray] | None = None
+        self._touched = False
+        self.setObjectName("main")
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(owner.icon)
+        self.setMinimumSize(700, 460)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 10, 12, 12)
+        outer.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        logo = QLabel()
+        logo.setPixmap(owner.icon.pixmap(24, 24))
+        name = QLabel(APP_NAME)
+        name.setObjectName("appName")
+        font = QFont(UI_FAMILY)
+        font.setPointSizeF(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        name.setFont(font)
+        self.hint = QLabel()
+        self.hint.setObjectName("chip")
+        self.search = LineEdit()
+        self.search.setObjectName("search")
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(glyph_icon(G["search"]), QLineEdit.ActionPosition.LeadingPosition)
+        self.search.setFixedWidth(270)
+        self.search.textChanged.connect(owner.search_changed)
+        self.pin = icon_button(G["pin"], checkable=True)
+        self.pin.toggled.connect(owner.set_on_top)
+        self.menu_button = icon_button(G["more"])
+        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        head.addWidget(logo)
+        head.addWidget(name)
+        head.addSpacing(10)
+        head.addWidget(self.hint)
+        head.addStretch(1)
+        head.addWidget(self.search)
+        head.addWidget(self.pin)
+        head.addWidget(self.menu_button)
+        outer.addLayout(head)
+
+        self.today = TodayCard(owner)
+        self.notes = NotesCard(owner)
+        self.codes = CodesCard(owner)
+        self.clips = ClipsCard(owner)
+        self.cards: list[Card] = [self.today, self.notes, self.codes, self.clips]
+        self.left = make_splitter(Qt.Orientation.Vertical, self.today, self.notes)
+        self.right = make_splitter(Qt.Orientation.Vertical, self.codes, self.clips)
+        self.split = make_splitter(Qt.Orientation.Horizontal, self.left, self.right)
+        for splitter in (self.split, self.left, self.right, self.notes.split):
+            splitter.splitterMoved.connect(lambda *args: self.save_layout())
+        outer.addWidget(self.split, 1)
+
+        self.toast = QLabel(self)
+        self.toast.setObjectName("toast")
+        self.toast.setWordWrap(True)
+        self.toast.hide()
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self.toast.hide)
+
+        find = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self)
+        find.activated.connect(lambda: (self.search.setFocus(), self.search.selectAll()))
+
+    def retranslate(self) -> None:
+        o, t = self.owner, self.owner.t
+        self.hint.setText(t("hotkey_hint", key=shortcut_label(o.settings.get("shortcut"))))
+        self.hint.setFont(o.fonts.ui(o.lang, 9))
+        self.search.setPlaceholderText(t("search"))
+        fit_input(self.search, o.fonts, 10, o.lang, turn=False)
+        self.pin.setToolTip(t("on_top"))
+        self.menu_button.setToolTip(t("menu"))
+        for card in self.cards:
+            card.retranslate()
+
+    # ---- one card or all four
+    def toggle_expanded(self, name: str) -> None:
+        self.set_expanded("" if self.expanded == name else name)
+
+    def set_expanded(self, name: str) -> None:
+        if name not in ("", "today", "notes", "codes", "clips"):
+            name = ""
+        if name and not self.expanded:
+            self._states = [s.saveState() for s in (self.split, self.left, self.right)]
+        self.expanded = name
+        for card in self.cards:
+            card.setVisible(not name or card.name == name)
+            card.show_expanded(bool(name))
+        self.left.setVisible(not name or name in ("today", "notes"))
+        self.right.setVisible(not name or name in ("codes", "clips"))
+        if not name and self._states:
+            for splitter, state in zip((self.split, self.left, self.right), self._states):
+                splitter.restoreState(state)
+            self._states = None
+        self.owner.settings.set("expanded", name)
+
+    # ---- size and place, remembered
+    def save_layout(self) -> None:
+        settings = self.owner.settings
+        if self.owner.screenshotting:
+            return
+        settings.set("geometry", to_text(self.saveGeometry()))
+        if not self.expanded:
+            settings.set("splits", {"main": to_text(self.split.saveState()), "left": to_text(self.left.saveState()),
+                                    "right": to_text(self.right.saveState()),
+                                    "notes": to_text(self.notes.split.saveState())})
+
+    def restore_layout(self) -> None:
+        settings = self.owner.settings
+        geometry = settings.get("geometry")
+        if not (geometry and self.restoreGeometry(from_text(geometry))):
+            screen = QGuiApplication.primaryScreen().availableGeometry()
+            self.resize(min(1100, screen.width() - 80), min(720, screen.height() - 80))
+            self.move(screen.center() - self.rect().center())
+        splits = settings.get("splits") or {}
+        pairs = {"main": (self.split, [520, 520]), "left": (self.left, [380, 300]), "right": (self.right, [330, 350]),
+                 "notes": (self.notes.split, [170, 330])}
+        for key, (splitter, sizes) in pairs.items():
+            if not (splits.get(key) and splitter.restoreState(from_text(splits[key]))):
+                splitter.setSizes(sizes)
+        self.set_expanded(settings.get("expanded") or "")
+
+    # ---- messages
+    def show_toast(self, text: str, ms: int = 2600) -> None:
+        self.toast.setText(text)
+        self.toast.setFont(self.owner.fonts.text(text, 10))
+        self.toast.setMaximumWidth(max(200, self.width() - 80))
+        self.toast.adjustSize()
+        self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 20)
+        self.toast.raise_()
+        self.toast.show()
+        self._toast_timer.start(ms)
+
+    # ---- events
+    def showEvent(self, event):
+        if not self._touched:
+            self._touched = True
+            windows_touches(self)
+        super().showEvent(event)
+
+    def closeEvent(self, event):
+        if self.owner.quitting:
+            event.accept()
+            return
+        event.ignore()
+        self.owner.hide_window()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            if self.search.text():
+                self.search.clear()
+            else:
+                self.owner.hide_window()
+            return
+        super().keyPressEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.isVisible():
+            self.save_layout()
+        if self.toast.isVisible():
+            self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 20)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if self.isVisible():
+            self.save_layout()
+
+
+# ---------------------------------------------------------------- the app
+
+class TNotes(QObject):
+    hotkeyPressed = Signal()
+
+    def __init__(self, app: QApplication, tray_only: bool = False, screenshots: Path | None = None):
+        super().__init__()
+        self.app = app
+        self.settings = Settings(SETTINGS_PATH)
+        self.store = st.Store(DB_PATH)
+        self.vault = vt.Vault(self.store)
+        self.locales = load_locales()
+        wanted = self.settings.get("language")
+        self.lang = wanted if wanted in self.locales else "en"
+        self.strings: dict = {}
+        self.qlocale = QLocale(QT_LOCALES["en"])
+        self.fonts = Fonts()
+        self.icon = QIcon(str(ICON_PATH))
+        self.query = ""
+        self.quitting = False
+        self.screenshotting = bool(screenshots)
+        self.hotkey_ok: bool | None = None
+        self.hotkeys = None
+        self._first_show = True
+        self._told_tray = False
+        self._ignore_clipboard_until = 0.0
+        self._secret_on_clipboard = ""
+        self._day = dt.date.today()
+
+        self.window = MainWindow(self)
+        self.tray = QSystemTrayIcon(self.icon, self)
+        self.tray.setToolTip(APP_NAME)
+        self.tray.activated.connect(self._tray_clicked)
+        self.menu = QMenu()
+        self.menu.aboutToShow.connect(self._build_menu)
+        self.tray.setContextMenu(self.menu)
+        self.window.menu_button.setMenu(self.menu)
+        self.window.pin.blockSignals(True)
+        self.window.pin.setChecked(bool(self.settings.get("on_top")))
+        self.window.pin.blockSignals(False)
+        if self.settings.get("on_top"):
+            self.window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(SEARCH_PAUSE_MS)
+        self._search_timer.timeout.connect(self.search_now)
+        self._clip_timer = QTimer(self)
+        self._clip_timer.setSingleShot(True)
+        self._clip_timer.setInterval(150)        # read a moment later: the program that copied may still be busy
+        self._clip_timer.timeout.connect(self.read_clipboard)
+        self._clear_timer = QTimer(self)
+        self._clear_timer.setSingleShot(True)
+        self._clear_timer.timeout.connect(self.clear_secret)
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(30_000)
+        self._tick_timer.timeout.connect(self.tick)
+
+        self.apply_language(self.lang, refresh=False)
+        self.window.restore_layout()
+        self.server = QLocalServer(self)
+        if screenshots:
+            QTimer.singleShot(0, lambda: self.take_screenshots(screenshots))
+            return
+
+        moved = self.store.roll_over(self._day.isoformat())
+        if moved:
+            log(f"{moved} unfinished task(s) moved to today")
+        self.backup()
+        self.refresh_all()
+        QLocalServer.removeServer(SERVER_NAME)
+        if not self.server.listen(SERVER_NAME):
+            log(f"single-instance server not started: {self.server.errorString()}")
+        self.server.newConnection.connect(self._on_connection)
+        if IS_WINDOWS:
+            self.hotkeys = keys.HotkeyListener(self.hotkeyPressed.emit)
+            self.hotkeyPressed.connect(self.on_hotkey)
+        self.hotkey_ok = self.register_shortcut()
+        QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
+        self._tick_timer.start()
+        self.tray.show()
+        if CAN_AUTOSTART and not self.settings.get("autostart_done"):
+            try:
+                set_autostart(True)          # the shortcut only works while T-Notes runs
+            except OSError as error:
+                log(f"start with Windows not set: {error}")
+            self.settings.set("autostart_done", True)
+        key = shortcut_label(self.settings.get("shortcut"))
+        if not tray_only:
+            self.show_window()
+            self.tray.showMessage(APP_NAME, self.t("tray_running", key=key), self.icon, 6000)
+        if not self.hotkey_ok:
+            text = self.t("shortcut_taken", key=key)
+            if self.window.isVisible():
+                self.toast(text, 8000)
+            else:
+                self.tray.showMessage(APP_NAME, text, self.icon, 8000)
+
+    # ---- texts, dates and fonts
+    def t(self, name: str, /, **args) -> str:
+        text = self.strings.get(name) or self.locales.get("en", {}).get(name) or name
+        for placeholder, value in args.items():
+            if isinstance(value, int) and not isinstance(value, bool):
+                value = self.qlocale.toString(value)          # Arabic digits in Arabic, like the dates
+            text = text.replace("{" + placeholder + "}", str(value))
+        return text
+
+    def title_font(self) -> QFont:
+        font = self.fonts.ui(self.lang, 11.5)
+        if self.lang != "ug":
+            font.setWeight(QFont.Weight.DemiBold)
+        return font
+
+    def day_title(self, day: dt.date) -> str:
+        today = dt.date.today()
+        text = self.qlocale.toString(qdate(day), self.t("date_format"))
+        if day.year != today.year:
+            text += f" {day.year}"
+        relative = {0: "today", -1: "yesterday", 1: "tomorrow"}.get((day - today).days)
+        return self.t("day_title", relative=self.t(relative), date=text) if relative else text
+
+    def short_day(self, day: dt.date) -> str:
+        relative = {0: "today", -1: "yesterday", 1: "tomorrow"}.get((day - dt.date.today()).days)
+        return self.t(relative) if relative else self.qlocale.toString(qdate(day), self.t("short_date_format"))
+
+    def when(self, stamp: str) -> str:
+        """14:05 today, "Tue 14:05" this week, otherwise the date."""
+        try:
+            moment = dt.datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            return ""
+        days = (dt.date.today() - moment.date()).days
+        clock = moment.strftime("%H:%M")
+        if days == 0:
+            return clock
+        if 0 < days < 7:
+            return f"{self.qlocale.toString(qdate(moment.date()), 'ddd')} {clock}"
+        return self.qlocale.toString(qdate(moment.date()), self.t("short_date_format"))
+
+    def apply_language(self, code: str, refresh: bool = True) -> None:
+        self.lang = code if code in self.locales else "en"
+        self.strings = {**self.locales.get("en", {}), **self.locales.get(self.lang, {})}
+        self.qlocale = QLocale(QT_LOCALES.get(self.lang, "en_GB"))
+        direction = RTL if self.lang in RTL_LANGUAGES else LTR
+        self.app.setLayoutDirection(direction)
+        self.app.setFont(self.fonts.ui(self.lang))
+        self.window.setLayoutDirection(direction)
+        self.menu.setLayoutDirection(direction)
+        self.window.retranslate()
+        self.settings.set("language", self.lang)
+        if refresh:
+            self.refresh_all()
+
+    def set_language(self, code: str) -> None:
+        QTimer.singleShot(0, lambda: self.apply_language(code))     # not while its menu item is still busy
+
+    def refresh_all(self) -> None:
+        for card in self.window.cards:
+            card.refresh()
+
+    # ---- the menu (in the tray and behind the ⋯ button)
+    def _build_menu(self) -> None:
+        m, t = self.menu, self.t
+        m.clear()
+        m.setLayoutDirection(self.app.layoutDirection())
+        m.addAction(f"{t('tray_open')}  ({shortcut_label(self.settings.get('shortcut'))})", self.show_window)
+        m.addSeparator()
+        languages = m.addMenu(t("language"))
+        group = QActionGroup(languages)
+        for code in LANGUAGE_ORDER:
+            if code in self.locales:
+                action = languages.addAction(self.locales[code].get("_language_name", code))
+                action.setCheckable(True)
+                action.setChecked(code == self.lang)
+                group.addAction(action)
+                action.triggered.connect(lambda checked=False, c=code: self.set_language(c))
+        if CAN_AUTOSTART:
+            action = m.addAction(t("autostart"))
+            action.setCheckable(True)
+            action.setChecked(autostart_enabled())
+            action.toggled.connect(self.set_autostart)
+        action = m.addAction(t("keep_copies"))
+        action.setCheckable(True)
+        action.setChecked(bool(self.settings.get("keep_copies")))
+        action.toggled.connect(self.set_keep_copies)
+        m.addAction(t("change_shortcut"), self.change_shortcut)
+        if self.vault.has_pin():
+            m.addAction(t("pin_change"), self.change_pin)
+        m.addAction(t("open_folder"), self.open_folder)
+        m.addSeparator()
+        version = m.addAction(t("version", version=VERSION))
+        version.setEnabled(False)
+        m.addAction(t("quit"), self.quit)
+
+    def set_autostart(self, on: bool) -> None:
+        try:
+            set_autostart(on)
+        except OSError as error:
+            log(f"start with Windows not changed: {error}")
+
+    def set_keep_copies(self, on: bool) -> None:
+        self.settings.set("keep_copies", on)
+        self.window.clips.refresh()
+
+    def change_shortcut(self) -> None:
+        self.show_window()
+        ShortcutDialog(self).exec()
+
+    def change_pin(self) -> None:
+        self.show_window()
+        PinDialog(self, "change").exec()
+        self.window.codes.refresh_lock()
+
+    def open_folder(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(HOME)))
+
+    def set_on_top(self, on: bool) -> None:
+        self.settings.set("on_top", on)
+        visible = self.window.isVisible()
+        self.window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on)
+        if visible:
+            self.window.show()
+
+    # ---- showing and hiding
+    def show_window(self) -> None:
+        w = self.window
+        self.check_day()
+        if self.window.clips.dirty:
+            self.window.clips.refresh()
+        if w.isMinimized():
+            w.showNormal()
+        w.show()
+        w.raise_()
+        w.activateWindow()
+        if IS_WINDOWS:
+            keys.focus_window(int(w.winId()), 0.3)
+        if self._first_show:
+            self._first_show = False
+            w.today.input.setFocus()
+
+    def hide_window(self) -> None:
+        self.window.notes.save()
+        self.window.save_layout()
+        self.settings.save_now()
+        self.window.hide()
+        if not self._told_tray and not self.screenshotting:
+            self._told_tray = True
+            self.tray.showMessage(APP_NAME, self.t("tray_running", key=shortcut_label(self.settings.get("shortcut"))),
+                                  self.icon, 5000)
+
+    def toggle_window(self) -> None:
+        if self.window.isVisible():
+            self.hide_window()
+        else:
+            self.show_window()
+
+    def on_hotkey(self) -> None:
+        if self.window.isVisible() and self.window.isActiveWindow():
+            self.hide_window()
+        else:
+            self.show_window()
+
+    def _tray_clicked(self, reason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.toggle_window()
+
+    def toast(self, text: str, ms: int = 2600) -> None:
+        if self.window.isVisible():
+            self.window.show_toast(text, ms)
+        else:
+            self.tray.showMessage(APP_NAME, text, self.icon, ms)
+
+    # ---- the shortcut
+    def register_shortcut(self) -> bool:
+        parsed = parse_shortcut(self.settings.get("shortcut")) or parse_shortcut(DEFAULTS["shortcut"])
+        ok = bool(self.hotkeys) and bool(parsed) and self.hotkeys.set(*parsed)
+        if not ok:
+            log(f"shortcut {self.settings.get('shortcut')} not registered (used by another program?)")
+        return ok
+
+    def try_shortcut(self, text: str) -> str:
+        """"" when the new shortcut works, otherwise "invalid" or "taken" (the old one stays)."""
+        parsed = parse_shortcut(text)
+        if not parsed:
+            return "invalid"
+        if not self.hotkeys or not self.hotkeys.set(*parsed):
+            self.register_shortcut()
+            return "taken"
+        self.settings.set("shortcut", text)
+        self.hotkey_ok = True
+        self.window.retranslate()
+        return ""
+
+    # ---- secrets and copying
+    def with_vault(self, then) -> bool:
+        """Runs then() once the secret codes are open: asks for the PIN, or to make one the first time."""
+        if not vt.AVAILABLE:
+            return False
+        if not self.vault.is_unlocked():
+            dialog = PinDialog(self, "enter" if self.vault.has_pin() else "new")
+            if dialog.exec() != QDialog.DialogCode.Accepted or not self.vault.is_unlocked():
+                return False
+        then()
+        self.window.codes.refresh_lock()
+        return True
+
+    def copy_text(self, text: str, secret: bool = False) -> None:
+        self._ignore_clipboard_until = time.monotonic() + 1.0      # T-Notes' own copies don't go in the list
+        QGuiApplication.clipboard().setMimeData(clipboard_mime(text, secret))
+        if secret:
+            self._secret_on_clipboard = text
+            self._clear_timer.start(SECRET_CLEAR_MS)
+
+    def clear_secret(self) -> None:
+        """Takes a copied secret off the clipboard again, unless something else was copied since."""
+        if self._secret_on_clipboard and QGuiApplication.clipboard().text() == self._secret_on_clipboard:
+            self._ignore_clipboard_until = time.monotonic() + 1.0
+            QGuiApplication.clipboard().clear()
+        self._secret_on_clipboard = ""
+
+    def _clipboard_changed(self) -> None:
+        if self.settings.get("keep_copies"):
+            self._clip_timer.start()
+
+    def read_clipboard(self) -> None:
+        if time.monotonic() < self._ignore_clipboard_until:
+            return
+        mime = QGuiApplication.clipboard().mimeData()
+        if mime is None or not mime.hasText() or is_private(mime):
+            return
+        text = mime.text()
+        if not text.strip() or len(text) > CLIP_MAX_CHARS:
+            return
+        if self.store.add_clip(text, self.settings.get("clip_limit")):
+            if self.window.isVisible():
+                self.window.clips.refresh()
+            else:
+                self.window.clips.dirty = True
+
+    # ---- search
+    def search_changed(self, text: str) -> None:
+        fit_input(self.window.search, self.fonts, 10, self.lang, turn=False)
+        self._search_timer.start()
+
+    def search_now(self) -> None:
+        self._search_timer.stop()
+        query = self.window.search.text()
+        if query != self.query:
+            self.query = query
+            self.refresh_all()
+
+    # ---- time passing
+    def tick(self) -> None:
+        self.check_day()
+        self.window.codes.refresh_lock()
+
+    def check_day(self) -> None:
+        today = dt.date.today()
+        if today == self._day:
+            return
+        old, self._day = self._day, today
+        moved = self.store.roll_over(today.isoformat())
+        log(f"a new day: {moved} unfinished task(s) moved to {today}")
+        self.backup()
+        if self.window.today.day == old:
+            self.window.today.day = today
+        self.window.today.refresh()
+
+    def backup(self) -> None:
+        try:
+            made = self.store.backup(BACKUP_DIR)
+            if made:
+                log(f"backup: {made.name}")
+        except Exception as error:  # noqa: BLE001 - a failed copy must never stop the app
+            log(f"backup failed: {error}")
+
+    # ---- quitting
+    def quit(self) -> None:
+        self.quitting = True
+        self.tray.hide()
+        self.app.quit()
+
+    def shutdown(self) -> None:
+        """Runs when the app closes, also when Windows shuts down: nothing typed may get lost."""
+        try:
+            self.window.notes.save()
+            self.window.save_layout()
+        except Exception as error:  # noqa: BLE001
+            log(f"saving on exit failed: {error}")
+        self.settings.save_now()
+        if self._secret_on_clipboard:
+            self.clear_secret()
+        if self.hotkeys:
+            self.hotkeys.stop()
+        self.store.close()
+        log("closed")
+
+    # ---- the second copy, and test commands
+    def _on_connection(self) -> None:
+        while self.server.hasPendingConnections():
+            socket = self.server.nextPendingConnection()
+            socket.readyRead.connect(lambda s=socket: self._on_command(s))
+            socket.disconnected.connect(socket.deleteLater)
+
+    def _on_command(self, socket: QLocalSocket) -> None:
+        while socket.canReadLine():
+            line = bytes(socket.readLine()).decode("utf-8", "replace").strip()
+            try:
+                reply = self._command(line)
+            except Exception as error:  # noqa: BLE001
+                reply = {"error": f"{type(error).__name__}: {error}"}
+            if reply is not None:
+                socket.write((json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
+                socket.flush()
+
+    def _command(self, line: str):
+        name, _, arg = line.partition(" ")
+        if name == "show":
+            self.show_window()
+            return None
+        if not TEST:
+            return None
+        w = self.window
+        if name == "state":
+            day = w.today.day.isoformat()
+            return {"visible": w.isVisible(), "active": w.isActiveWindow(), "window": int(w.winId()),
+                    "foreground": keys.foreground() if IS_WINDOWS else 0, "lang": self.lang, "query": self.query,
+                    "day": day, "expanded": w.expanded, "hotkey_ok": self.hotkey_ok,
+                    "tasks": [[task["text"], bool(task["done"])] for task in self.store.tasks_for(day)],
+                    "notes": [note["body"] for note in self.store.notes()],
+                    "codes": [code["title"] for code in self.store.codes()],
+                    "clips": [clip["text"] for clip in self.store.clips()][:10],
+                    "unlocked": self.vault.is_unlocked(), "toast": w.toast.text() if w.toast.isVisible() else "",
+                    "on_top": bool(w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)}
+        if name == "grab":
+            w.grab().save(arg)
+            return {"ok": True}
+        if name == "add_task":
+            w.today.input.setText(arg)
+            w.today.add()
+            return {"ok": True}
+        if name == "search":
+            w.search.setText(arg)
+            self.search_now()
+            return {"ok": True}
+        if name == "lang":
+            self.apply_language(arg)
+            return {"ok": True}
+        if name == "expand":
+            w.set_expanded(arg)
+            return {"ok": True}
+        if name == "type_note":
+            w.notes.new_note()
+            w.notes.editor.setPlainText(arg)
+            w.notes.save()
+            return {"ok": True}
+        if name == "copy_code":
+            rows = [w.codes.list.rows.itemAt(i).widget() for i in range(w.codes.list.rows.count() - 1)]
+            rows = [row for row in rows if isinstance(row, CodeRow)]
+            w.codes.copy(rows[int(arg)])
+            return {"ok": True}
+        if name == "copy_secret":
+            self.copy_text(arg, secret=True)
+            return {"ok": True}
+        if name == "add_code":
+            title, _, body = arg.partition("|")
+            self.store.add_code(title, body)
+            w.codes.refresh()
+            return {"ok": True}
+        if name == "hide":
+            self.hide_window()
+            return {"ok": True}
+        if name == "quit":
+            QTimer.singleShot(50, self.quit)
+            return {"ok": True}
+        return {"error": f"unknown command {name}"}
+
+    # ---- pictures for the README and for checking the layout
+    def settle(self) -> None:
+        for _ in range(4):
+            self.app.processEvents()
+
+    def fill_demo(self) -> None:
+        """Sample data for the pictures (only into an empty test folder)."""
+        s = self.store
+        if s.tasks_for(self._day.isoformat()) or s.notes() or s.codes() or s.clips():
+            return
+        today = self._day
+        yesterday = (today - dt.timedelta(days=1)).isoformat()
+        s.add_task(yesterday, "توي فىلىمىنىڭ قىسقا كۆرۈنۈشىنى تەييارلاش")
+        done = s.add_task(today.isoformat(), "Test Terjiman on the Mac")
+        s.set_task_done(done, True)
+        s.add_task(today.isoformat(), "Record the voiceover for the reel")
+        s.add_task(today.isoformat(), "Send the photos to the couple")
+        s.roll_over(today.isoformat())
+        s.add_note("Video ideas\nWalk in Rotterdam at night\nSnow in the city centre")
+        s.add_note("سىن ئىدىيەلىرى\nكەچتە روتتېردامدا پىيادە مېڭىش\nقار ياغقاندا شەھەر مەركىزى")
+        s.add_note("Teaser ideas\nCalm piano, about 1.5 minutes.\nFilm burns at the start, light leaks between "
+                   "scenes.\nEnd with the monogram.\n\nئاخىرىدا ئىسىملىرىنى كۆرسىتىش")
+        if vt.AVAILABLE:
+            self.vault.create("1234")
+            s.add_code("KIE API key", "", self.vault.encrypt("kie-demo-key-0000"))
+            self.vault.lock()
+        s.add_code("Install packages", ".venv\\Scripts\\python.exe -m pip install -r requirements.txt")
+        s.add_code("Check the GPU", "nvidia-smi")
+        s.add_code("Push to GitHub", "git push origin main")
+        for text in ("https://example.com/wedding-music", "ئەتە سائەت 10 دا ئۇچرىشىمىز",
+                     "Meeting with the couple at 3 pm", "pip install -r requirements.txt"):
+            s.add_clip(text, 50)
+
+    def take_screenshots(self, folder: Path) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        self.fill_demo()
+        w = self.window
+        w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        w.resize(1100, 720)
+        w.show()
+
+        def grab(widget: QWidget, name: str) -> None:
+            self.settle()
+            widget.grab().save(str(folder / f"{name}.png"))
+
+        def dialog_picture(dialog: QDialog, name: str) -> None:
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            dialog.show()
+            grab(dialog, name)
+            dialog.close()
+
+        for code in [c for c in LANGUAGE_ORDER if c in self.locales]:
+            self.apply_language(code)
+            w.search.clear()
+            self.search_now()
+            w.set_expanded("")
+            w.notes.list.setCurrentRow(1)
+            grab(w, f"main-{code}")
+        for code in ("en", "ug"):
+            self.apply_language(code)
+            w.search.setText("git")
+            self.search_now()
+            grab(w, f"search-{code}")
+            w.search.clear()
+            self.search_now()
+            w.set_expanded("notes")
+            w.notes.list.setCurrentRow(2)
+            grab(w, f"notes-{code}")
+            w.set_expanded("")
+            w.show_toast(self.t("secret_copied"))
+            grab(w, f"toast-{code}")
+            w.toast.hide()
+            dialog_picture(PinDialog(self, "enter"), f"pin-{code}")
+            dialog_picture(PinDialog(self, "new"), f"pin-new-{code}")
+            dialog_picture(CodeDialog(self, "Push to GitHub", "git push origin main"), f"code-{code}")
+        log(f"screenshots saved in {folder}")
+        self.app.quit()
+
+
+# ---------------------------------------------------------------- start
+
+def another_copy_running(tray_only: bool) -> bool:
+    """If T-Notes already runs, asks it to show its window (unless this is the start-up copy) and returns True."""
+    socket = QLocalSocket()
+    socket.connectToServer(SERVER_NAME)
+    if not socket.waitForConnected(500):
+        return False
+    if not tray_only:
+        if IS_WINDOWS:
+            keys.allow_others_to_focus()
+        socket.write(b"show\n")
+        socket.flush()
+        socket.waitForBytesWritten(500)
+    socket.disconnectFromServer()
+    return True
+
+
+def main() -> int:
+    if IS_WINDOWS:
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+        except Exception:  # noqa: BLE001
+            pass
+    args = sys.argv[1:]
+    screenshots = None
+    if "--screenshot" in args:
+        if not os.environ.get("T_NOTES_HOME"):
+            print("--screenshot needs T_NOTES_HOME: the sample data goes into that folder", file=sys.stderr)
+            return 2
+        index = args.index("--screenshot")
+        screenshots = Path(args[index + 1] if index + 1 < len(args) else "screenshots").resolve()
+    tray_only = "--tray" in args
+    HOME.mkdir(parents=True, exist_ok=True)
+    start_log()
+    QApplication.setApplicationName(APP_NAME)
+    QApplication.setOrganizationName("T-production")
+    QApplication.setApplicationVersion(VERSION)
+    QApplication.setStyle("Fusion")
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    if not screenshots and another_copy_running(tray_only):
+        return 0
+    app.setWindowIcon(QIcon(str(ICON_PATH)))
+    apply_palette(app)
+    app.setStyleSheet(STYLE)
+    notes = TNotes(app, tray_only=tray_only, screenshots=screenshots)
+    app.aboutToQuit.connect(notes.shutdown)
+    code = app.exec()
+    del notes
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
