@@ -6,3 +6,7 @@ __pycache__/
 
 # Test pictures and test data (tools/check_app.py, --screenshot)
 test-output/
+
+# Built by PyInstaller (tnotes.spec, tools\build_exe.cmd)
+build/
+dist/

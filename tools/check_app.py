@@ -11,7 +11,10 @@ It waits until nobody has touched the keyboard or mouse for a few seconds and st
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard text
 and never touches the real T-Notes data or the start-with-Windows list.
 
-    .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR]
+    .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR] [--exe dist\\T-Notes.exe]
+
+With --exe it checks the built one-file T-Notes.exe instead of tnotes.py, and also that the exe would start with
+Windows from its own place and leaves no unpacked files behind in the temp folder.
 """
 from __future__ import annotations
 
@@ -35,7 +38,13 @@ import winkeys  # noqa: E402
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtNetwork import QLocalSocket  # noqa: E402
 
-OUT = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "test-output" / "app").resolve()
+ARGS = sys.argv[1:]
+EXE = None
+if "--exe" in ARGS:
+    _index = ARGS.index("--exe")
+    EXE = Path(ARGS[_index + 1]).resolve()
+    del ARGS[_index:_index + 2]
+OUT = Path(ARGS[0] if ARGS else ROOT / "test-output" / ("exe" if EXE else "app")).resolve()
 HOME = OUT / "home"
 REAL_HOME = Path(os.environ.get("APPDATA") or Path.home()) / "T-Notes"
 PYTHON = ROOT / ".venv" / "Scripts" / "pythonw.exe"
@@ -245,7 +254,8 @@ def in_front(state) -> bool:
 
 def start(*extra: str) -> subprocess.Popen:
     env = dict(os.environ, T_NOTES_HOME=str(HOME), T_NOTES_TEST="1")
-    return subprocess.Popen([str(PYTHON), str(ROOT / "tnotes.py"), *extra], env=env, cwd=str(ROOT))
+    program = [str(EXE)] if EXE else [str(PYTHON), str(ROOT / "tnotes.py")]
+    return subprocess.Popen([*program, *extra], env=env, cwd=str(ROOT))
 
 
 def stop(process: subprocess.Popen) -> None:
@@ -254,9 +264,20 @@ def stop(process: subprocess.Popen) -> None:
     except Exception:  # noqa: BLE001
         pass
     try:
-        process.wait(6)
-    except subprocess.TimeoutExpired:
-        process.kill()
+        process.wait(10)
+    except subprocess.TimeoutExpired:      # the exe runs T-Notes in a second process: end both
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def unpacked_folders() -> set[str]:
+    """The _MEI... folders in the temp folder, where a one-file exe unpacks itself while it runs."""
+    buffer = ctypes.create_unicode_buffer(400)
+    kernel32.GetTempPathW(400, buffer)
+    return {folder.name for folder in Path(buffer.value).glob("_MEI*")}
 
 
 def real_tnotes_running() -> bool:
@@ -291,6 +312,12 @@ def main() -> int:
               "are skipped (quit it to test them too).")
     run_before = run_key_value()
     real_before = REAL_HOME.exists()
+    if EXE:
+        if not EXE.exists():
+            print(f"{EXE} doesn't exist: build it with tools\\build_exe.cmd")
+            return 1
+        print(f"Checking the built {EXE}")
+        unpacked_before = unpacked_folders()
 
     print("Waiting until the keyboard and mouse are idle...", flush=True)
     wait_until_idle()
@@ -304,6 +331,12 @@ def main() -> int:
         state = wait_for(in_front, 15, "the window to open in front")
         check("a normal start opens the window in front", True, f"{time.time() - started:.1f} s")
         check("the test shortcut works", state["hotkey_ok"] is True)
+        if EXE:
+            reply = command("launch_command") or {}
+            wanted = subprocess.list2cmdline([str(EXE), "--tray"])
+            check("the exe would start with Windows from its own place",
+                  reply.get("frozen") is True and str(reply.get("command", "")).lower() == wanted.lower(),
+                  str(reply.get("command")))
         window = state["window"]
         must_be_front(window, "T-Notes")
         type_text("Buy milk")
@@ -349,6 +382,7 @@ def main() -> int:
         check("Esc hides T-Notes", True)
 
         # 3. The clipboard list
+        command("add_code Test command|git status")      # outside the clipboard steps: the restart checks it too
         if real_running:
             print("SKIP  clipboard steps (the real T-Notes is running)", flush=True)
         else:
@@ -360,7 +394,6 @@ def main() -> int:
             state = command("state")
             check("a copy marked private is not kept", "T-Notes test secret (private)" not in state["clips"],
                   json.dumps(state["clips"][:3]))
-            command("add_code Test command|git status")
             command("copy_code 0")
             time.sleep(0.8)
             state = command("state")
@@ -402,7 +435,7 @@ def main() -> int:
         # 5. A second start shows the first window; after a restart everything is still there
         second = start()
         try:
-            code = second.wait(8)
+            code = second.wait(15 if EXE else 8)
         except subprocess.TimeoutExpired:
             second.kill()
             code = None
@@ -415,7 +448,8 @@ def main() -> int:
         check("a start with --tray stays in the tray", not state["visible"])
         check("tasks, notes and codes are still there after a restart",
               len(state["tasks"]) == 2 and "Shopping list: milk, bread" in state["notes"]
-              and "Test command" in state["codes"])
+              and "Test command" in state["codes"],
+              json.dumps({key: state[key] for key in ("tasks", "notes", "codes")}, ensure_ascii=False))
     except Stop as problem:
         check("test run", False, str(problem))
     finally:
@@ -426,6 +460,12 @@ def main() -> int:
         if original_window:
             winkeys.focus_window(original_window, 1.0)
 
+    if EXE:
+        end = time.time() + 10
+        while unpacked_folders() - unpacked_before and time.time() < end:
+            time.sleep(0.3)
+        left = unpacked_folders() - unpacked_before
+        check("the exe leaves no unpacked files in the temp folder", not left, ", ".join(sorted(left)))
     check("the start-with-Windows list is not touched", run_key_value() == run_before)
     check("the real data folder is not touched", REAL_HOME.exists() == real_before)
     log = HOME / "t-notes.log"

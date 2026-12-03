@@ -8,7 +8,8 @@ Press Ctrl+Alt+N in any program and T-Notes opens, with four parts:
 
 It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
-T-Notes.exe launcher and puts it on the desktop and in the Start menu.
+T-Notes.exe launcher and puts it on the desktop and in the Start menu. The T-Notes.exe for downloads is different:
+tnotes.spec (tools\\build_exe.cmd) packs everything into that one file, so it runs without Python.
 Test helpers: --screenshot DIR (pictures of the window in every language with sample data; needs T_NOTES_HOME),
 T_NOTES_HOME=DIR (data, settings and log in another folder), T_NOTES_TEST=1 (test commands over the local socket).
 """
@@ -34,14 +35,16 @@ APP_NAME = "T-Notes"
 APP_ID = "TProduction.TNotes"
 VERSION = "1.0.0"
 IS_WINDOWS = sys.platform == "win32"
-APP_DIR = Path(__file__).resolve().parent
+FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe (tnotes.spec), not the source copy
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+RESOURCES = Path(getattr(sys, "_MEIPASS", APP_DIR))   # the texts and the icon: inside the built exe when frozen
 HOME = (Path(os.environ["T_NOTES_HOME"]).resolve() if os.environ.get("T_NOTES_HOME")
         else Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME)
 DB_PATH = HOME / "t-notes.db"
 SETTINGS_PATH = HOME / "settings.json"
 LOG_PATH = HOME / "t-notes.log"
 BACKUP_DIR = HOME / "backups"
-ICON_PATH = APP_DIR / "assets" / "t-notes.ico"
+ICON_PATH = RESOURCES / "assets" / "t-notes.ico"
 TEST = os.environ.get("T_NOTES_TEST") == "1"
 CAN_AUTOSTART = IS_WINDOWS and not os.environ.get("T_NOTES_HOME")     # test copies never touch the start-up list
 SERVER_NAME = "T-Notes-" + hashlib.sha1(f"{getpass.getuser()}|{HOME}".lower().encode()).hexdigest()[:12]
@@ -152,20 +155,26 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def launch_command(*extra: str) -> list[str]:
+    if FROZEN:
+        return [sys.executable, *extra]           # the built T-Notes.exe, wherever it was put
     exe = APP_DIR / "T-Notes.exe"
     if exe.exists():
         return [str(exe), *extra]
     return [str(Path(sys.executable).with_name("pythonw.exe")), str(APP_DIR / "tnotes.py"), *extra]
 
 
-def autostart_enabled() -> bool:
+def autostart_value() -> str:
+    """The command Windows runs at sign-in, or "" when T-Notes doesn't start with Windows."""
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            winreg.QueryValueEx(key, APP_NAME)
-            return True
+            return str(winreg.QueryValueEx(key, APP_NAME)[0])
     except OSError:
-        return False
+        return ""
+
+
+def autostart_enabled() -> bool:
+    return bool(autostart_value())
 
 
 def set_autostart(on: bool) -> None:
@@ -184,7 +193,7 @@ def set_autostart(on: bool) -> None:
 
 def load_locales() -> dict[str, dict]:
     locales = {}
-    for file in sorted((APP_DIR / "locales").glob("*.json")):
+    for file in sorted((RESOURCES / "locales").glob("*.json")):
         try:
             locales[file.stem] = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
@@ -492,7 +501,8 @@ class _PROPVARIANT(ctypes.Structure):
 def set_taskbar_identity(widget: QWidget) -> None:
     """Shows the window on the taskbar as T-Notes with its own icon (not as Python), and makes pinning it pin
     T-Notes.exe. The same as Terjiman and T-Player do."""
-    values = ((5, APP_ID), (2, subprocess.list2cmdline(launch_command())), (4, APP_NAME), (3, f"{ICON_PATH},0"))
+    icon = sys.executable if FROZEN else ICON_PATH          # the built exe carries the icon itself (and stays put)
+    values = ((5, APP_ID), (2, subprocess.list2cmdline(launch_command())), (4, APP_NAME), (3, f"{icon},0"))
     shell32 = ctypes.windll.shell32         # 5 ID, 2 RelaunchCommand, 4 RelaunchDisplayName, 3 RelaunchIcon
     shell32.SHGetPropertyStoreForWindow.argtypes = [ctypes.c_void_p, ctypes.POINTER(_GUID),
                                                     ctypes.POINTER(ctypes.c_void_p)]
@@ -1854,12 +1864,8 @@ class TNotes(QObject):
         QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         self._tick_timer.start()
         self.tray.show()
-        if CAN_AUTOSTART and not self.settings.get("autostart_done"):
-            try:
-                set_autostart(True)          # the shortcut only works while T-Notes runs
-            except OSError as error:
-                log(f"start with Windows not set: {error}")
-            self.settings.set("autostart_done", True)
+        if CAN_AUTOSTART:
+            self.check_autostart()
         key = shortcut_label(self.settings.get("shortcut"))
         if not tray_only:
             self.show_window()
@@ -1972,6 +1978,21 @@ class TNotes(QObject):
             set_autostart(on)
         except OSError as error:
             log(f"start with Windows not changed: {error}")
+
+    def check_autostart(self) -> None:
+        """Turns start-with-Windows on the first time (the shortcut only works while T-Notes runs). Later starts
+        keep it pointing at this copy, so a T-Notes.exe moved from Downloads to Documents still starts."""
+        try:
+            if not self.settings.get("autostart_done"):
+                self.settings.set("autostart_done", True)
+                set_autostart(True)
+                return
+            value, wanted = autostart_value(), subprocess.list2cmdline(launch_command("--tray"))
+            if value and value != wanted:
+                set_autostart(True)
+                log(f"start with Windows now starts {wanted}")
+        except OSError as error:
+            log(f"start with Windows not set: {error}")
 
     def set_keep_copies(self, on: bool) -> None:
         self.settings.set("keep_copies", on)
@@ -2242,6 +2263,8 @@ class TNotes(QObject):
             self.store.add_code(title, body)
             w.codes.refresh()
             return {"ok": True}
+        if name == "launch_command":
+            return {"command": subprocess.list2cmdline(launch_command("--tray")), "frozen": FROZEN}
         if name == "hide":
             self.hide_window()
             return {"ok": True}

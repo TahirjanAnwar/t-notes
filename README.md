@@ -1,6 +1,6 @@
 # T-Notes
 
-Your day plan, notes, codes and clipboard in one small window.
+Your day plan, notes, codes and clipboard in one small window, for Windows 10 and 11.
 Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it.
 
 ![T-Notes in English](docs/screenshot-en.png)
@@ -18,12 +18,27 @@ Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it.
 
 The search box looks in all four. The ⤢ button shows one part big. The pin keeps T-Notes on top of other windows.
 
-## Install
+## Download
 
-1. Python 3.12 is needed (`py -3.12`).
-2. Double-click `setup.cmd`. It builds `T-Notes.exe`, puts T-Notes on the desktop and in the Start menu, and starts it.
+Get **`T-Notes.exe`** from the **[Releases page](https://github.com/TahirjanAnwar/t-notes/releases/latest)**.
+Nothing else is needed: no Python, no Git. It works on Windows 10 and 11 (64-bit).
 
-T-Notes starts with Windows and waits in the tray, near the clock. You can turn that off in the ⋯ menu.
+1. Put `T-Notes.exe` where you want to keep it (Documents, for example) and double-click it.
+2. The first time, Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**.
+   Windows says this about programs that aren't signed with a paid certificate.
+3. T-Notes opens. From then on it starts with Windows and waits in the tray, near the clock.
+   You can turn that off in the ⋯ menu (**Start T-Notes when Windows starts**).
+
+If you move `T-Notes.exe` to another folder later, double-click it once in its new place.
+
+### From GitHub with Python
+
+For a copy you can change: you need [Python 3.12](https://www.python.org/downloads/) and
+[Git](https://git-scm.com/download/win).
+
+1. `git clone https://github.com/TahirjanAnwar/t-notes.git T-Notes`
+2. Double-click **`setup.cmd`** in the `T-Notes` folder. It installs Qt for Python into `.venv`, builds a small
+   `T-Notes.exe` starter, puts T-Notes on the desktop and in the Start menu, and starts it.
 
 ## Your data
 
@@ -32,14 +47,40 @@ Secret codes are locked with your PIN and your Windows account, so they open onl
 If you forget the PIN, the locked codes can't be opened: "Forgot PIN?" deletes them and you make a new PIN.
 Bank passwords belong in a password manager, not here.
 
+## Remove T-Notes
+
+1. In the ⋯ menu, untick **Start T-Notes when Windows starts**, then click **Quit**.
+2. Delete `T-Notes.exe` (or the folder of a GitHub copy).
+3. Your notes stay in `%APPDATA%\T-Notes`. Delete that folder too if you don't need them anymore.
+
 ## Languages
 
 English, Uyghur, Turkish, Arabic and Dutch (⋯ menu → Language).
 
 ![T-Notes in Uyghur](docs/screenshot-ug.png)
 
-## Checks
+## For developers
 
-- `.venv\Scripts\python.exe tools\check_store.py`: the data part (tasks, notes, codes, clipboard, PIN lock)
-- `.venv\Scripts\python.exe tools\check_app.py`: the real window with real keystrokes, in a test copy with its own data
+- `tnotes.py`: the window, the tray icon and the clipboard list (Qt for Python, PySide6)
+- `store.py`: everything T-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt)
+- `winkeys.py`: the system-wide shortcut and bringing the window to the front (Win32 through ctypes)
+- `locales/*.json`: the app's texts in five languages
+- `tnotes.spec` and `tools\build_exe.cmd`: build the one-file `dist\T-Notes.exe` for the Releases page (PyInstaller)
+
+Checks:
+
+```
+.venv\Scripts\python.exe tools\check_store.py
+.venv\Scripts\python.exe tools\check_app.py [--exe dist\T-Notes.exe]
+```
+
+- `check_store.py`: the data part (tasks, notes, codes, clipboard, PIN lock)
+- `check_app.py`: the real window with real keystrokes, in a test copy with its own data. With `--exe` it checks
+  the built `T-Notes.exe` the same way.
 - `tnotes.py --screenshot DIR` with `T_NOTES_HOME` set: pictures of the window in every language, with sample data
+
+## License
+
+T-Notes' own code is under the [MIT License](LICENSE): you may use, change and share it, as long as you keep the
+copyright notice. `T-Notes.exe` also contains Python (PSF License) and Qt for Python (LGPL v3), which keep their
+own licenses. The code and the build recipe are here, so anyone can build it again with their own copy of them.
