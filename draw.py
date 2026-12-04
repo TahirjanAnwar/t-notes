@@ -9,6 +9,7 @@ and in recordings like any other window.
   - Ctrl+V pastes a picture (a screenshot made with Win+Shift+S, a copied picture, copied picture files), and picture
     files can be dragged in. The move tool moves them, a corner resizes them, Delete removes the chosen one.
   - Ctrl+C copies the page as one picture, Ctrl+S saves it as a PNG; Ctrl+Z undoes; Esc ends draw mode
+  - the area tool (S) picks one part of the page, to move and resize; then Copy and Save take only that part
 It knows nothing else about T-Notes: the app (the host) gives it its texts, fonts, settings and the folder for
 saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log().
 """
@@ -19,15 +20,15 @@ import math
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, QSizeF, QTimer, Qt, Signal
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QPainter,
-                           QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QRadialGradient)
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, QSizeF, QTimer, Qt, Signal
+from PySide6.QtGui import (QColor, QCursor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QIcon, QImage,
+                           QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
 
 COLOURS = {"red": "#ff3b30", "yellow": "#ffcc00", "green": "#34c759", "blue": "#0a84ff", "white": "#ffffff",
            "black": "#16171c"}                                    # keys 1 to 6
 TOOLS = {"pen": "P", "marker": "H", "laser": "L", "arrow": "A", "box": "R", "circle": "C", "eraser": "E",
-         "move": "M"}                                             # the key of each tool
+         "move": "M", "crop": "S"}                                # the key of each tool; crop is the area tool
 SHAPES = ("arrow", "box", "circle")
 REMEMBERED_TOOLS = ("pen", "marker", "laser", "arrow", "box", "circle")   # the next draw mode starts with these
 BOARDS = {"white": "#ffffff", "black": "#1b1c22"}                 # the black board in T-Notes' own dark colour
@@ -41,6 +42,9 @@ GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 GLYPHS = {"pen": "", "marker": "", "arrow": "", "box": "", "circle": "",
           "eraser": "", "move": "", "undo": "", "clear": "", "paste": "",
           "copy": "", "save": "", "close": ""}
+GLYPHS["crop"] = ""         # Crop: the area tool
+CROP_DIM = QColor(0, 0, 0, 115)   # how much darker the page gets around the area
+CROP_MIN = 8                      # the smallest area a corner or a side can make, in screen points
 VK_ADD, VK_SUBTRACT, VK_OEM_PLUS, VK_OEM_MINUS = 0x6B, 0x6D, 0xBB, 0xBD
 
 
@@ -488,6 +492,70 @@ class Toolbar(QFrame):
         self._grab = None
 
 
+class CropBar(QFrame):
+    """The little bar next to the area: copy it, save it, or take the area away."""
+
+    def __init__(self, canvas: "DrawWindow"):
+        super().__init__(canvas)
+        self.canvas = canvas
+        self.setObjectName("cropBar")
+        self.setStyleSheet("QFrame#cropBar { background: #1b1c22; border: 1px solid #3a3b45; border-radius: 10px; }"
+                           "QToolButton { color: #e6e7ec; background: transparent; border: none;"
+                           " border-radius: 7px; padding: 4px 9px; }"
+                           "QToolButton:hover { background: #2c2d36; }")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(4, 3, 4, 3)
+        row.setSpacing(2)
+        t = canvas.host.t
+        self.copy = self._button("copy", t("copy"), canvas.copy, row)
+        self.save = self._button("save", t("save"), canvas.save, row)
+        self.clear = self._button("close", "", lambda: canvas.set_crop(None), row)
+        self.copy.setToolTip(f"{t('draw_copy')}  (Ctrl+C)")
+        self.save.setToolTip(f"{t('draw_save')}  (Ctrl+S)")
+        self.clear.setToolTip(f"{t('draw_crop_clear')}  (Esc)")
+        self.hide()
+
+    def _button(self, icon: str, text: str, action, row: QHBoxLayout) -> QToolButton:
+        button = QToolButton(self)
+        button.setIcon(tool_icon(icon))
+        button.setIconSize(QSize(18, 18))
+        if text:
+            button.setText(text)
+            button.setFont(self.canvas.host.text_font(text, 10))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)          # the keys stay with the drawing
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(action)
+        row.addWidget(button)
+        return button
+
+    def place(self, crop: QRectF) -> None:
+        """Under the area at its end (the right side; the left side in Uyghur and Arabic), else above it or inside."""
+        self.adjustSize()
+        parent = self.parentWidget()
+        width, height = self.width(), self.height()
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        x = crop.left() if rtl else crop.right() - width
+        y = crop.bottom() + 8
+        if y + height > parent.height() - 4:
+            y = crop.top() - height - 8
+            if y < 4:
+                y = crop.bottom() - height - 8
+        x = max(4.0, min(x, parent.width() - width - 4.0))
+        y = max(4.0, min(y, parent.height() - height - 4.0))
+        self.move(round(x), round(y))
+
+    # clicks between the buttons stay here: they don't draw on the page underneath
+    def mousePressEvent(self, event):
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        event.accept()
+
+
 # ---------------------------------------------------------------- the screen to draw on
 
 class DrawWindow(QWidget):
@@ -543,12 +611,16 @@ class DrawWindow(QWidget):
         self.drag: tuple | None = None             # moving or resizing a picture: kind, corner, start, rect
         self._drag_saved = False
         self.saved: list[Path] = []
+        self.crop: QRectF | None = None            # the area: the one part of the page that Copy and Save take
+        self.crop_drag: tuple | None = None        # making, moving or resizing it: kind, start, rect, the area before
+        self._crop_moved = False
         self._done = False
 
         self.laser_timer = QTimer(self)
         self.laser_timer.setInterval(16)
         self.laser_timer.timeout.connect(self._laser_tick)
         self.bar = Toolbar(self)
+        self.crop_bar = CropBar(self)
         self.toast = QLabel(self)
         self.toast.setObjectName("toast")
         self.toast.setWordWrap(True)
@@ -617,9 +689,16 @@ class DrawWindow(QWidget):
         return image
 
     def picture(self) -> QImage:
-        """The page as one picture, at the screen's real resolution: what Copy and Save give."""
+        """The page as one picture, at the screen's real resolution: what Copy and Save give. With an area, only
+        that part of it."""
         image = self.render(self.page, self.shot_ratio)
         image.setDevicePixelRatio(1.0)
+        if self.crop is not None:
+            r = self.shot_ratio
+            part = QRect(round(self.crop.x() * r), round(self.crop.y() * r), round(self.crop.width() * r),
+                         round(self.crop.height() * r)).intersected(image.rect())
+            if not part.isEmpty():
+                image = image.copy(part)
         return image
 
     def paintEvent(self, event):
@@ -646,6 +725,8 @@ class DrawWindow(QWidget):
                     p.drawRect(QRectF(corner.x() - HANDLE, corner.y() - HANDLE, 2 * HANDLE, 2 * HANDLE))
         if self.trail:
             self._paint_trail(p)
+        if self.crop is not None:
+            self._paint_crop(p)
         p.end()
 
     def _paint_trail(self, p: QPainter) -> None:
@@ -674,11 +755,57 @@ class DrawWindow(QWidget):
                 p.drawPath(path)
             self._trail_rect = self._trail_rect.united(path.controlPointRect())
 
+    def _paint_crop(self, p: QPainter) -> None:
+        """The area: everything around it darker, and a white frame. With the area tool also the handles on its
+        corners and sides, and its size in the screen's real pixels."""
+        r = self.crop
+        width, height = float(self.width()), float(self.height())
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)      # the area is on whole pixels: no seams
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(CROP_DIM)
+        for part in (QRectF(0, 0, width, r.top()), QRectF(0, r.bottom(), width, height - r.bottom()),
+                     QRectF(0, r.top(), r.left(), r.height()),
+                     QRectF(r.right(), r.top(), width - r.right(), r.height())):
+            if part.width() > 0 and part.height() > 0:
+                p.drawRect(part)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 150), 3.0))
+        p.drawRect(r)
+        p.setPen(QPen(QColor(WHITE), 1.4))
+        p.drawRect(r)
+        if self.tool == "crop" or self.crop_drag is not None:
+            p.setPen(QPen(QColor(BLUE), 1.5))
+            p.setBrush(QColor(WHITE))
+            centre = r.center()
+            for point in corners(r) + [QPointF(centre.x(), r.top()), QPointF(r.right(), centre.y()),
+                                       QPointF(centre.x(), r.bottom()), QPointF(r.left(), centre.y())]:
+                p.drawRect(QRectF(point.x() - HANDLE + 1, point.y() - HANDLE + 1, 2 * HANDLE - 2, 2 * HANDLE - 2))
+            text = f"{round(r.width() * self.shot_ratio)} × {round(r.height() * self.shot_ratio)}"
+            font = QFont("Segoe UI")
+            font.setPixelSize(12)
+            metrics = QFontMetricsF(font)
+            label = QRectF(0, 0, metrics.horizontalAdvance(text) + 14, metrics.height() + 6)
+            label.moveBottomLeft(r.topLeft() + QPointF(0, -8))
+            if label.top() < 2:                                       # no room above: just inside the corner
+                label.moveTopLeft(r.topLeft() + QPointF(10, 10))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(27, 28, 34, 230))
+            p.drawRoundedRect(label, 5, 5)
+            p.setFont(font)
+            p.setPen(QColor(WHITE))
+            p.setLayoutDirection(Qt.LayoutDirection.LeftToRight)     # "400 × 300", also in Uyghur and Arabic
+            p.drawText(label, Qt.AlignmentFlag.AlignCenter, text)
+        p.restore()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.layer = None
         self.bar.place()
         self._place_toast()
+        if self.crop is not None:
+            self.set_crop(self.crop)               # still inside the window, with its bar next to it
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -702,27 +829,29 @@ class DrawWindow(QWidget):
 
     # ---- choices
     def size_kind(self) -> str | None:
-        return {"marker": "marker", "eraser": "eraser"}.get(self.tool, None if self.tool in ("laser", "move")
+        return {"marker": "marker", "eraser": "eraser"}.get(self.tool, None if self.tool in ("laser", "move", "crop")
                                                             else "line")
 
     def colour_value(self) -> QColor:
         return QColor(COLOURS[self.colour])
 
     def set_tool(self, name: str) -> None:
-        if name not in TOOLS or self.current is not None or self.drag is not None:
+        if name not in TOOLS or self.current is not None or self.drag is not None or self.crop_drag is not None:
             return
         self.tool = name
         if name != "move":
             self.selected = self.hovered = None
-            self.update()
+        self.update()                              # the area's handles show with the area tool only
         self.bar.sync()
         self.update_cursor()
+        if name == "crop" and self.crop is None:
+            self.show_toast(self.host.t("draw_crop_hint"), 5000)
 
     def set_colour(self, name: str) -> None:
         if name not in COLOURS:
             return
         self.colour = name
-        if self.tool in ("eraser", "move", "laser"):
+        if self.tool in ("eraser", "move", "laser", "crop"):
             self.set_tool("pen")                   # choosing a colour means drawing
         self.bar.sync()
         self.update_cursor()
@@ -744,6 +873,8 @@ class DrawWindow(QWidget):
         self.page = self.pages[name]
         self.selected = self.hovered = None
         self.drag = None
+        if self.crop_drag is not None:             # the area stays (on every page), as it is now
+            self.set_crop(self.crop)
         self.trail.clear()
         if name == "black" and self.colour == "black":
             self.colour = "white"
@@ -759,7 +890,7 @@ class DrawWindow(QWidget):
             if self.tool == "marker":
                 colour.setAlphaF(0.55)
             self.setCursor(dot_cursor(self.sizes["marker" if self.tool == "marker" else "line"], colour, ratio))
-        elif self.tool in SHAPES:
+        elif self.tool in SHAPES or self.tool == "crop":
             self.setCursor(Qt.CursorShape.CrossCursor)
         elif self.tool == "eraser":
             self.setCursor(ring_cursor(self.sizes["eraser"], ratio))
@@ -896,6 +1027,95 @@ class DrawWindow(QWidget):
         self.fast = True
         self.rebuild()
 
+    # ---- the area: one part of the page for Copy and Save
+    def set_crop(self, rect: QRectF | None) -> None:
+        """The part of the page that Copy and Save take; None: the whole page. Its little bar shows next to it."""
+        self.crop_drag = None
+        self.crop = self._snap(rect) if rect is not None else None
+        if self.crop is not None and self.crop.isEmpty():
+            self.crop = None
+        if self.crop is None:
+            self.crop_bar.hide()
+        else:
+            self.crop_bar.place(self.crop)
+            self.crop_bar.show()
+            self.crop_bar.raise_()
+        self.update()
+
+    def _snap(self, rect: QRectF) -> QRectF:
+        """On whole pixels of the screen picture (so a copy has sharp edges), and inside the window."""
+        r = self.shot_ratio or 1.0
+        rect = rect.normalized().intersected(QRectF(self.rect()))
+        if rect.isEmpty():
+            return QRectF()
+        left, top = math.floor(rect.left() * r + 1e-6) / r, math.floor(rect.top() * r + 1e-6) / r
+        right, bottom = math.ceil(rect.right() * r - 1e-6) / r, math.ceil(rect.bottom() * r - 1e-6) / r
+        return QRectF(QPointF(left, top), QPointF(right, bottom))
+
+    def crop_part_at(self, point: QPointF) -> str | None:
+        """What of the area is under the mouse: a corner ("tl", "br" ...), a side ("l", "t" ...), "inside" or None."""
+        r = self.crop
+        grab = HANDLE + 3
+        if r is None or not r.adjusted(-grab, -grab, grab, grab).contains(point):
+            return None
+        x, y = point.x(), point.y()
+        left, right, top, bottom = abs(x - r.left()), abs(x - r.right()), abs(y - r.top()), abs(y - r.bottom())
+        side = ("l" if left <= right else "r") if min(left, right) <= grab else ""
+        level = ("t" if top <= bottom else "b") if min(top, bottom) <= grab else ""
+        return (level + side) or "inside"
+
+    def _hover_crop(self, point: QPointF) -> None:
+        shapes = {"tl": Qt.CursorShape.SizeFDiagCursor, "br": Qt.CursorShape.SizeFDiagCursor,
+                  "tr": Qt.CursorShape.SizeBDiagCursor, "bl": Qt.CursorShape.SizeBDiagCursor,
+                  "l": Qt.CursorShape.SizeHorCursor, "r": Qt.CursorShape.SizeHorCursor,
+                  "t": Qt.CursorShape.SizeVerCursor, "b": Qt.CursorShape.SizeVerCursor,
+                  "inside": Qt.CursorShape.SizeAllCursor}
+        self.setCursor(shapes.get(self.crop_part_at(point), Qt.CursorShape.CrossCursor))
+
+    def _press_crop(self, point: QPointF) -> None:
+        """Inside the area moves it, a corner or a side resizes it, anywhere else makes a new one."""
+        part = self.crop_part_at(point)
+        before = QRectF(self.crop) if self.crop is not None else None
+        self.crop_drag = (part or "new", point, before if part else None, before)
+        self._crop_moved = False
+        self.crop_bar.hide()
+
+    def _crop_drag_to(self, point: QPointF) -> None:
+        kind, start, rect, _ = self.crop_drag
+        bounds = QRectF(self.rect())
+        point = QPointF(min(max(point.x(), 0.0), bounds.width()), min(max(point.y(), 0.0), bounds.height()))
+        if kind == "new":
+            if not self._crop_moved and (point - start).manhattanLength() < 4:
+                return
+            new = QRectF(start, point).normalized()
+        elif kind == "inside":
+            new = rect.translated(point - start)
+            new.moveTo(min(max(new.x(), 0.0), bounds.width() - new.width()),
+                       min(max(new.y(), 0.0), bounds.height() - new.height()))
+        else:
+            left, top, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
+            left = point.x() if "l" in kind else left
+            right = point.x() if "r" in kind else right
+            top = point.y() if "t" in kind else top
+            bottom = point.y() if "b" in kind else bottom
+            new = QRectF(QPointF(left, top), QPointF(right, bottom)).normalized()
+            if new.width() < CROP_MIN or new.height() < CROP_MIN:
+                return
+        self._crop_moved = True
+        snapped = self._snap(new)
+        self.crop = None if snapped.isEmpty() else snapped
+        self.update()
+
+    def _finish_crop_drag(self, point: QPointF) -> None:
+        kind = self.crop_drag[0]
+        if kind == "new" and not self._crop_moved:
+            self.set_crop(None)                    # a click beside the area takes it away
+        elif self.crop is None or self.crop.width() < 4 or self.crop.height() < 4:
+            self.set_crop(None)
+        else:
+            self.set_crop(self.crop)
+        self._hover_crop(point)
+
     # ---- the eraser
     def _start_erasing(self, point: QPointF) -> None:
         self.erasing = True
@@ -943,13 +1163,16 @@ class DrawWindow(QWidget):
         button = event.button()
         if self.toast.isVisible():                     # a message never stays in the way of drawing
             self.toast.hide()
-        if button == Qt.MouseButton.RightButton and self.tool != "move" and self.current is None:
+        if button == Qt.MouseButton.RightButton and self.tool != "move" and self.current is None \
+                and self.crop_drag is None:
             self._start_erasing(point)                # the right button rubs out, whatever the tool
             return
-        if button != Qt.MouseButton.LeftButton or self.erasing:
+        if button != Qt.MouseButton.LeftButton or self.erasing or self.crop_drag is not None:
             return
         if self.tool == "move":
             self._press_move(point)
+        elif self.tool == "crop":
+            self._press_crop(point)
         elif self.tool == "eraser":
             self._start_erasing(point)
         elif self.tool == "laser":
@@ -983,10 +1206,14 @@ class DrawWindow(QWidget):
             self._last = point
         elif self.laser_down:
             self.trail.append((point, time.monotonic()))
+        elif self.crop_drag is not None:
+            self._crop_drag_to(point)
         elif self.drag is not None:
             self._drag_to(point)
         elif self.tool == "move":
             self._hover(point)
+        elif self.tool == "crop":
+            self._hover_crop(point)
 
     def mouseReleaseEvent(self, event):
         button = event.button()
@@ -997,6 +1224,8 @@ class DrawWindow(QWidget):
         elif self.laser_down and button == Qt.MouseButton.LeftButton:
             self.laser_down = False
             self.trail.append((None, time.monotonic()))     # the next press starts a new line
+        elif self.crop_drag is not None and button == Qt.MouseButton.LeftButton:
+            self._finish_crop_drag(event.position())
         elif self.drag is not None and button == Qt.MouseButton.LeftButton:
             self.drag = None
             if self.fast:
@@ -1083,13 +1312,18 @@ class DrawWindow(QWidget):
             super().keyPressEvent(event)
 
     def escape(self) -> None:
-        """Esc stops what is going on first (a line, a chosen picture); with nothing going on it ends draw mode."""
+        """Esc stops what is going on first (a line, a change of the area, a chosen picture, the area); with nothing
+        going on it ends draw mode."""
         if self.current is not None:
             self.update(self._live_rect())
             self.current = None
+        elif self.crop_drag is not None:
+            self.set_crop(self.crop_drag[3])       # the area as it was before this drag
         elif self.selected is not None and self.drag is None:
             self.selected = None
             self.update()
+        elif self.crop is not None and self.drag is None:
+            self.set_crop(None)
         elif self.drag is None and not self.erasing:
             self.finish()
 
@@ -1138,6 +1372,9 @@ class DrawWindow(QWidget):
         def rect(r: QRectF) -> list[float]:
             return [round(r.x(), 1), round(r.y(), 1), round(r.width(), 1), round(r.height(), 1)]
 
+        bar = self.crop_bar
+        buttons = {name: rect(QRectF(QRect(button.mapTo(self, QPoint(0, 0)), button.size())))
+                   for name, button in (("copy", bar.copy), ("save", bar.save), ("clear", bar.clear))}
         return {"visible": self.isVisible(), "page": self.page.name, "tool": self.tool, "colour": self.colour,
                 "sizes": {kind: round(size, 2) for kind, size in self.sizes.items()},
                 "items": {name: [item.kind if isinstance(item, Stroke) else "picture" for item in page.items]
@@ -1147,4 +1384,7 @@ class DrawWindow(QWidget):
                 "undo": len(self.page.undo), "saved": [str(path) for path in self.saved],
                 "toast": self.toast.text() if self.toast.isVisible() else "",
                 "geometry": [self.x(), self.y(), self.width(), self.height()], "ratio": self.devicePixelRatioF(),
-                "laser": len(self.trail), "bar": [self.bar.x(), self.bar.y(), self.bar.width(), self.bar.height()]}
+                "laser": len(self.trail), "bar": [self.bar.x(), self.bar.y(), self.bar.width(), self.bar.height()],
+                "crop": rect(self.crop) if self.crop is not None else None,
+                "crop_bar": rect(QRectF(bar.geometry())) if bar.isVisible() else None,
+                "crop_buttons": buttons if bar.isVisible() else None, "cursor": self.cursor().shape().name}

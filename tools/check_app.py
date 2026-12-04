@@ -8,9 +8,11 @@ It works them with real keystrokes and checks that:
   - the languages switch, search works, a note saves itself
   - a second start shows the first copy's window; after a restart everything is still there
   - draw mode (test shortcut Ctrl+Alt+F12), with the real mouse and keys: lines, keys for tools and colours, the
-    right button rubs out, Ctrl+Z, the white board, pasting and moving a picture, Ctrl+C, Ctrl+S, Esc, the pen button
-    (T-Notes steps aside and comes back) and the T-Notes shortcut while drawing. Copy and save only run on the white
-    board, so no picture of the real screen is copied or saved; the mouse goes back where it was.
+    right button rubs out, Ctrl+Z, the white board, pasting and moving a picture, Ctrl+C, Ctrl+S, the area (make,
+    move and resize it; Ctrl+C, its Copy button and Ctrl+S take only that part; its remove button and Esc take it
+    away), Esc, the pen button (T-Notes steps aside and comes back) and the T-Notes shortcut while drawing. Copy and
+    save only run on the white board, so no picture of the real screen is copied or saved; the mouse goes back where
+    it was.
 It waits until nobody has touched the keyboard or mouse for a few seconds and stops at once if the window it is
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
 or picture) and never touches the real T-Notes data or the start-with-Windows list.
@@ -433,6 +435,76 @@ def check_draw_mode() -> None:
     saved = Path(d["saved"][0])
     check("Ctrl+S saves a PNG, in the test copy's folder (never in your Pictures)",
           saved.exists() and saved.parent == HOME / "drawings" and saved.suffix == ".png", str(saved))
+
+    # The area (S), still on the white board: copy and save take only that part
+    def near(got, want, slack: float = 1.5) -> bool:
+        return got is not None and len(got) == len(want) and all(abs(a - b) <= slack for a, b in zip(got, want))
+
+    def click(x: float, y: float) -> None:
+        must_be_front(window, "draw mode")
+        mouse_drag([at(x, y)])
+
+    keys_to_drawing(ord("S"))
+    d = command("draw_state")
+    check("S picks the area tool (and lets go of the chosen picture)",
+          d["tool"] == "crop" and d["crop"] is None and d["selected"] is None,
+          f"{d['tool']} {d['crop']} {d['selected']}")
+    must_be_front(window, "draw mode")
+    mouse_drag(track((200, 150), (600, 450)))
+    d = command("draw_state")
+    area = d["crop"]
+    check("dragging the real mouse makes an area, with its buttons next to it",
+          near(area, [200, 150, 400, 300]) and d["crop_buttons"] is not None, f"{area} {d['crop_bar']}")
+    x, y, width, height = area or [200, 150, 400, 300]
+    mouse(MOUSE_MOVE, *at(x + width / 2, y + height / 2))
+    time.sleep(0.25)
+    d = command("draw_state")
+    check("the mouse over the area shows the move cursor", d["cursor"] == "SizeAllCursor", d["cursor"])
+    must_be_front(window, "draw mode")
+    mouse_drag(track((x + width / 2, y + height / 2), (x + width / 2 + 60, y + height / 2 + 40)))
+    d = command("draw_state")
+    area = d["crop"]
+    check("dragging inside it moves it", near(area, [x + 60, y + 40, width, height]), f"-> {area}")
+    x, y, width, height = area or [x + 60, y + 40, width, height]
+    must_be_front(window, "draw mode")
+    mouse_drag(track((x + width, y + height), (x + width + 80, y + height + 50)))
+    d = command("draw_state")
+    area = d["crop"]
+    check("dragging its corner makes it bigger", near(area, [x, y, width + 80, height + 50]), f"-> {area}")
+    buttons = d["crop_buttons"]
+    if area is None or not buttons:
+        raise Stop(f"the area or its buttons aren't there ({area} {d['crop_bar']})")
+    x, y, width, height = area
+    part = (round(width * ratio), round(height * ratio))
+    set_clipboard_picture(10, 10)                          # something else on the clipboard first
+    keys_to_drawing(ord("C"), ctrl=True)
+    time.sleep(0.4)
+    size = clipboard_picture_size()
+    check("Ctrl+C copies only the area", near(size, part, 1), f"{size}, the area is {part}")
+    set_clipboard_picture(10, 10)
+    bx, by, bw, bh = buttons["copy"]
+    click(bx + bw / 2, by + bh / 2)
+    time.sleep(0.4)
+    size = clipboard_picture_size()
+    check("a real click on the Copy button next to it copies only the area too", near(size, part, 1), str(size))
+    keys_to_drawing(ord("S"), ctrl=True)
+    d = wait_draw(lambda s: len(s["saved"]) > 1, 3, "the second saved picture")
+    saved = Path(d["saved"][1])
+    data = saved.read_bytes() if saved.exists() else b""
+    size = struct.unpack(">II", data[16:24]) if data[1:4] == b"PNG" else None
+    check("Ctrl+S saves only the area", near(size, part, 1), f"{saved.name} {size}")
+    bx, by, bw, bh = buttons["clear"]
+    click(bx + bw / 2, by + bh / 2)
+    d = command("draw_state")
+    check("its remove button takes the area away, and draw mode stays",
+          d["open"] and d["crop"] is None and d["crop_bar"] is None, f"{d['crop']} {d['crop_bar']}")
+    must_be_front(window, "draw mode")
+    mouse_drag(track((300, 250), (500, 400)))
+    made = command("draw_state")["crop"] is not None
+    keys_to_drawing(VK_ESCAPE)
+    d = command("draw_state")
+    check("Esc takes a new area away first, and draw mode stays", made and d["open"] and d["crop"] is None,
+          f"made: {made}, then {d['crop']}")
     keys_to_drawing(ord("W"))
     d = command("draw_state")
     check("W again goes back to the screen", d["page"] == "screen" and len(d["items"]["screen"]) == 2)

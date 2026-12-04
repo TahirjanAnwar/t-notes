@@ -1,7 +1,8 @@
 """Checks draw mode (draw.py) without touching the real screen: a hidden draw window on a made-up screen, worked
 with made-up mouse and key events. It checks the tools, undo and redo, the eraser, the boards, the laser, pasting,
-moving, resizing and deleting pictures, copy, save and what is remembered for next time. It also leaves pictures of
-the tool bar (English and Uyghur) and of a drawing in test-output\\draw, to look at.
+moving, resizing and deleting pictures, copy, save, the area (copy or save one part) and what is remembered for
+next time. It also leaves pictures of the tool bar and the area (English and Uyghur) and of a drawing in
+test-output\\draw, to look at.
 
     .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR]
 """
@@ -19,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "test-output" / "draw").resolve()
 os.environ["T_NOTES_HOME"] = str(OUT / "home")       # tnotes is only imported for its look and texts
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QUrl, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import (QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QImage,  # noqa: E402
                            QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QWheelEvent)
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -301,6 +302,98 @@ def main() -> int:
           str(saved))
     check("... and says where", "Saved" in w.state()["toast"], w.state()["toast"])
 
+    # the area: copy or save only one part
+    full = w.picture()
+    key(w, Qt.Key.Key_S, "s")
+    state = w.state()
+    check("S picks the area tool, with a hint", w.tool == "crop" and "Drag" in state["toast"],
+          f"{w.tool} {state['toast']!r}")
+    check("... where the mouse wheel changes nothing", w.size_kind() is None)
+    drag(w, line((300, 200), (700, 500)))
+    state = w.state()
+    check("dragging makes the area", state["crop"] == [300.0, 200.0, 400.0, 300.0], str(state["crop"]))
+    bar = state["crop_bar"]
+    check("its little bar shows under it, at its right end",
+          bar is not None and abs(bar[0] + bar[2] - 700) <= 1 and abs(bar[1] - 508) <= 1, str(bar))
+    grab = w.grab().toImage()
+    inside, outside = grab.pixelColor(400, 300), grab.pixelColor(150, 150)
+    check("around the area the page is darker, inside it is as it was",
+          inside == full.pixelColor(400, 300) and outside.lightness() < full.pixelColor(150, 150).lightness() - 20,
+          f"inside {inside.name()} / {full.pixelColor(400, 300).name()}, outside {outside.name()} / "
+          f"{full.pixelColor(150, 150).name()}")
+    w.grab().save(str(OUT / "area-en.png"))
+    key(w, Qt.Key.Key_C, "", ctrl)
+    settle(app)
+    copied = QGuiApplication.clipboard().image()
+    check("Ctrl+C copies only the area", (copied.width(), copied.height()) == (400, 300),
+          f"{copied.width()} x {copied.height()}")
+    check("... with what is on the page there (and not darker)",
+          copied.pixelColor(100, 100) == full.pixelColor(400, 300),
+          f"{copied.pixelColor(100, 100).name()} / {full.pixelColor(400, 300).name()}")
+    key(w, Qt.Key.Key_S, "", ctrl)
+    saved = w.state()["saved"]
+    check("Ctrl+S saves only the area", len(saved) == 2 and QImage(saved[-1]).size() == copied.size(), str(saved))
+    QGuiApplication.clipboard().setText("just text")
+    settle(app)
+    w.crop_bar.copy.click()
+    settle(app)
+    copied = QGuiApplication.clipboard().image()
+    check("the Copy button next to the area copies it", (copied.width(), copied.height()) == (400, 300),
+          f"{copied.width()} x {copied.height()}")
+    mouse(w, QEvent.Type.MouseMove, (500, 350), NONE, NONE)
+    inside_cursor = w.state()["cursor"]
+    mouse(w, QEvent.Type.MouseMove, (700, 500), NONE, NONE)
+    corner_cursor = w.state()["cursor"]
+    mouse(w, QEvent.Type.MouseMove, (1000, 800), NONE, NONE)
+    check("the mouse shows what a drag will do: move, resize, or a new area",
+          (inside_cursor, corner_cursor, w.state()["cursor"]) == ("SizeAllCursor", "SizeFDiagCursor", "CrossCursor"),
+          f"{inside_cursor} {corner_cursor} {w.state()['cursor']}")
+    drag(w, line((500, 350), (560, 390)))
+    check("dragging inside moves the area", w.state()["crop"] == [360.0, 240.0, 400.0, 300.0], str(w.state()["crop"]))
+    drag(w, line((760, 540), (800, 600)))
+    check("a corner resizes it, the other corner stays", w.state()["crop"] == [360.0, 240.0, 440.0, 360.0],
+          str(w.state()["crop"]))
+    drag(w, line((360, 420), (330, 420)))
+    check("a side resizes it too", w.state()["crop"] == [330.0, 240.0, 470.0, 360.0], str(w.state()["crop"]))
+    drag(w, line((800, 420), (300, 420), 25))
+    check("... but never smaller than a few points", w.crop is not None and w.crop.width() >= draw.CROP_MIN,
+          str(w.state()["crop"]))
+    drag(w, line((1500, 800), (1700, 1000)))
+    state = w.state()
+    check("a new area stops at the edge of the screen", state["crop"] == [1500.0, 800.0, 100.0, 100.0],
+          str(state["crop"]))
+    bar = state["crop_bar"]
+    check("... and its bar goes above it when there is no room below",
+          bar is not None and bar[1] + bar[3] <= 800 and bar[0] + bar[2] <= W, str(bar))
+    drag(w, [(100, 850)])
+    check("a click beside the area takes it away", w.state()["crop"] is None and w.state()["crop_bar"] is None,
+          str(w.state()["crop"]))
+    drag(w, line((300, 200), (700, 500)))
+    mouse(w, QEvent.Type.MouseButtonPress, (500, 350), LEFT, LEFT)
+    mouse(w, QEvent.Type.MouseMove, (650, 450), NONE, LEFT)
+    key(w, Qt.Key.Key_Escape)
+    mouse(w, QEvent.Type.MouseButtonRelease, (650, 450), LEFT, NONE)
+    check("Esc while moving the area puts it back", w.state()["crop"] == [300.0, 200.0, 400.0, 300.0]
+          and w.isVisible(), str(w.state()["crop"]))
+    key(w, Qt.Key.Key_W, "w")
+    check("the area stays on the white board", w.page.name == "white" and w.state()["crop"] == [300.0, 200.0, 400.0,
+                                                                                                300.0])
+    key(w, Qt.Key.Key_W, "w")
+    key(w, Qt.Key.Key_2, "2")
+    check("a colour picks the pen again, and the area stays",
+          (w.tool, w.colour) == ("pen", "yellow") and w.state()["crop"] is not None, f"{w.tool} {w.colour}")
+    drag(w, line((450, 300), (550, 380)))
+    check("the pen draws as before, also in the area", items(w)[-1] == "pen", str(items(w)))
+    w.crop_bar.clear.click()
+    check("the x next to the area takes it away", w.state()["crop"] is None)
+    key(w, Qt.Key.Key_C, "", ctrl)
+    settle(app)
+    copied = QGuiApplication.clipboard().image()
+    check("without an area Ctrl+C copies the whole page again", (copied.width(), copied.height()) == (W, H),
+          f"{copied.width()} x {copied.height()}")
+    key(w, Qt.Key.Key_S, "s")
+    drag(w, line((300, 200), (700, 500)))
+
     # Esc and what is remembered
     finished = []
     w.finished.connect(lambda: finished.append(True))
@@ -308,6 +401,8 @@ def main() -> int:
     drag(w, [(720, 380)])
     key(w, Qt.Key.Key_Escape)
     check("the first Esc only lets go of the chosen picture", not finished and w.state()["selected"] is None)
+    key(w, Qt.Key.Key_Escape)
+    check("the next Esc takes the area away", not finished and w.state()["crop"] is None)
     key(w, Qt.Key.Key_P, "p")
     key(w, Qt.Key.Key_3, "3")
     key(w, Qt.Key.Key_Escape)
@@ -348,10 +443,19 @@ def main() -> int:
         app.setFont(host.fonts.ui(lang))
         w = open_window(host, app)
         w.bar.grab().save(str(OUT / f"toolbar-{lang}.png"))
+        w.set_tool("crop")
+        w.set_crop(QRectF(300, 200, 400, 300))
+        bar = w.state()["crop_bar"]
+        end = 300 if lang in tnotes.RTL_LANGUAGES else 700
+        check(f"the area's bar sits at its end in {lang}", bar is not None and abs((bar[0] if end == 300 else
+                                                                                   bar[0] + bar[2]) - end) <= 1,
+              str(bar))
+        if lang != "en":
+            w.grab().save(str(OUT / f"area-{lang}.png"))
         missing = [name for name in [f"draw_{n}" for n in list(draw.COLOURS) + list(draw.TOOLS)]
                    + ["draw_undo", "draw_clear", "draw_white_board", "draw_black_board", "draw_paste", "draw_copy",
                       "draw_save", "draw_close", "draw_hint", "draw_grip", "draw_copied", "draw_saved",
-                      "draw_save_failed", "draw_no_picture"]
+                      "draw_save_failed", "draw_no_picture", "draw_crop_hint", "draw_crop_clear"]
                    if name not in tnotes.load_locales().get(lang, {})]
         check(f"every draw mode text is there in {lang}", not missing, ", ".join(missing))
         w.finish()

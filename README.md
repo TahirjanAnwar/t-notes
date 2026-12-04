@@ -38,16 +38,22 @@ The screen holds still and you draw on it. **Esc** ends it.
 - **Copy and save**: Ctrl+C copies the screen (or board) with your drawing as one picture, to paste in a chat or
   a document.
   Ctrl+S saves it in `Pictures\T-Notes`.
+- **Only one part**: press **S** (or click the crop button) and drag over the part you want. Drag inside it to move
+  it, or a corner or a side to make it bigger or smaller. Copy and Save (also the buttons next to it) then take only
+  that part. Esc removes the area.
 - Ctrl+Z undoes, Ctrl+Y does it again. The bin button clears the page. A mouse, a pen or a touch screen all work.
+
+![Copy or save only one part](docs/screenshot-area.png)
 
 | Key | | Key | |
 |---|---|---|---|
-| P | pen | E | eraser |
-| H | highlighter | M | move pictures |
+| P | pen | M | move pictures |
+| H | highlighter | S | area: copy or save only one part |
 | L | laser pen | 1 to 6 | colours |
 | A | arrow | W / K | white / black board |
-| R | box | Delete | remove the chosen picture |
-| C | circle | Esc | end draw mode |
+| R | box | Ctrl+C / Ctrl+S | copy / save as a picture |
+| C | circle | Delete | remove the chosen picture |
+| E | eraser | Esc | end draw mode |
 
 Draw mode is a window over the whole screen, so people see your drawing when you share your whole screen in Zoom,
 Teams or Meet, and screen recordings have it too.
@@ -127,7 +133,8 @@ Checks:
 
 - `check_store.py`: the data part (tasks, notes, codes, clipboard, PIN lock)
 - `check_draw.py`: draw mode on a made-up screen: every tool, undo, the boards, pasting, moving and resizing
-  pictures, copy and save, the keys, the speed with many lines, and its texts in all five languages
+  pictures, copy and save, the area for one part, the keys, the speed with many lines, and its texts in all five
+  languages
 - `check_app.py`: the real window with real keystrokes and mouse (draw mode too), in a test copy with its own data.
   With `--exe` it checks the built `T-Notes.exe` the same way.
 - `check_update.py`: the update button for real. A copy of the built `T-Notes.exe` updates itself from a little

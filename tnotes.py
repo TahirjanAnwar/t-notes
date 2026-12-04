@@ -5,7 +5,8 @@ Press Ctrl+Alt+N in any program and T-Notes opens, with four parts:
   Notes      quick notes that save themselves
   Codes      commands and code to copy with one click; secret ones (passwords, API keys) locked with a PIN
   Clipboard  the last texts you copied (Ctrl+C), to copy again or to keep in Codes
-Ctrl+Alt+D (or the pen button) is draw mode: drawing on the screen or on a board, to show something (draw.py).
+Ctrl+Alt+D (or the pen button) is draw mode: drawing on the screen or on a board, to show something; its area tool
+copies or saves just one part (draw.py).
 
 It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
@@ -36,7 +37,7 @@ from pathlib import Path
 
 APP_NAME = "T-Notes"
 APP_ID = "TProduction.TNotes"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 IS_WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe (tnotes.spec), not the source copy
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -3011,6 +3012,10 @@ class TNotes(QObject):
         canvas.rebuild()
         self.settle()
         canvas.grab().save(str(folder / f"draw-{name}.png"))
+        canvas.set_crop(box(w.codes).adjusted(-14, -14, 14, 14))      # the area tool: only the Codes part
+        canvas.set_tool("crop")
+        self.settle()
+        canvas.grab().save(str(folder / f"area-{name}.png"))
         canvas.hide()
         canvas.deleteLater()
 
