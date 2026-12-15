@@ -2,11 +2,12 @@
 
 Press Ctrl+Alt+N in any program and T-Notes opens, with four parts:
   Today      the plan for the day as a checklist; what isn't done moves to the next day by itself
-  Notes      quick notes that save themselves
+  Notes      quick notes that save themselves; Ctrl + the mouse wheel makes the text bigger or smaller (as in Notepad)
   Codes      commands and code to copy with one click; secret ones (passwords, API keys) locked with a PIN
   Clipboard  the last texts you copied (Ctrl+C), to copy again or to keep in Codes
 Ctrl+Alt+D (or the pen button) is draw mode: drawing on the screen or on a board, to show something; its area tool
-copies or saves just one part (draw.py).
+copies or saves just one part, its mouse button gives the normal mouse back while the drawing and the bar stay, and
+its house button opens T-Notes (draw.py).
 
 It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
@@ -37,7 +38,7 @@ from pathlib import Path
 
 APP_NAME = "T-Notes"
 APP_ID = "TProduction.TNotes"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 IS_WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe (tnotes.spec), not the source copy
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -81,7 +82,9 @@ GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Courier New"]
 DEFAULTS = {"language": "ug", "shortcut": "Ctrl+Alt+N", "keep_copies": True, "clip_limit": 50, "on_top": False,
             "geometry": "", "splits": {}, "expanded": "", "autostart_done": False,
-            "draw_shortcut": "Ctrl+Alt+D", "draw": {}, "draw_hint_done": False}
+            "draw_shortcut": "Ctrl+Alt+D", "draw": {}, "draw_hint_done": False, "note_zoom": 100}
+NOTE_SIZE = 11.0                  # the text of a note at 100 %
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 10, 500, 10    # Ctrl + the mouse wheel in a note, as in Notepad
 HOTKEY_OPEN, HOTKEY_DRAW = 1, 2            # the two system-wide shortcuts, by their setting
 HOTKEYS = {"shortcut": HOTKEY_OPEN, "draw_shortcut": HOTKEY_DRAW}
 CLIP_MAX_CHARS = 200_000
@@ -538,6 +541,14 @@ def isolate(text: str) -> str:
     """Keeps the dots and brackets at the ends of a text in place when it sits in a list of the other direction."""
     mark = "‏" if is_rtl(text) else "‎"
     return mark + text + mark
+
+
+def screen_pixels(widget: QWidget) -> list[int]:
+    """Where a widget is on the screen, in real pixels (for the tests, which use the real mouse)."""
+    corner = widget.mapToGlobal(QPoint(0, 0))
+    ratio = widget.devicePixelRatioF()
+    return [round(corner.x() * ratio), round(corner.y() * ratio), round(widget.width() * ratio),
+            round(widget.height() * ratio)]
 
 
 def show_text(label: QLabel, text: str, fonts: Fonts, size: float) -> None:
@@ -1404,15 +1415,66 @@ class TodayCard(Card):
         self.refresh_later()
 
 
+class NoteEditor(QTextEdit):
+    """The open note. As in Notepad, Ctrl + the mouse wheel and Ctrl + plus / minus make the text bigger or smaller,
+    and Ctrl+0 brings it back to 100 %."""
+    zoomed = Signal(int)              # steps: more than 0 bigger, less than 0 smaller
+    zoom_reset = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self._wheel = 0               # a touchpad turns in small steps: they add up to whole ones
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self._wheel += event.angleDelta().y()
+            steps = int(self._wheel / 120)
+            if steps:
+                self._wheel -= steps * 120
+                self.zoomed.emit(steps)
+            event.accept()
+            return
+        self._wheel = 0
+        super().wheelEvent(event)
+
+    def keyPressEvent(self, event):
+        mods = event.modifiers()
+        if mods & Qt.KeyboardModifier.ControlModifier and not mods & Qt.KeyboardModifier.AltModifier:
+            key, vk = event.key(), event.nativeVirtualKey()      # the key codes also work with a Uyghur keyboard
+            if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal) or vk in (draw.VK_ADD, draw.VK_OEM_PLUS):
+                self.zoomed.emit(1)
+                return
+            if key in (Qt.Key.Key_Minus, Qt.Key.Key_Underscore) or vk in (draw.VK_SUBTRACT, draw.VK_OEM_MINUS):
+                self.zoomed.emit(-1)
+                return
+            if key == Qt.Key.Key_0 or vk in (0x30, 0x60):         # 0 above the letters, or on the number pad
+                self.zoom_reset.emit()
+                return
+        super().keyPressEvent(event)
+
+
 class NotesCard(Card):
-    """A list of notes and the open note. A note's first line is its title; typing saves by itself."""
+    """A list of notes and the open note. A note's first line is its title; typing saves by itself. Ctrl + the mouse
+    wheel zooms the note's text; the zoom shows next to the buttons (click it for 100 %) and is kept."""
 
     def __init__(self, owner: "TNotes"):
         super().__init__(owner, "notes", G["note"])
+        try:
+            zoom = int(owner.settings.get("note_zoom"))
+        except (TypeError, ValueError):
+            zoom = 100
+        self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, zoom))
+        self.zoom_button = QToolButton()
+        self.zoom_button.setObjectName("zoom")
+        self.zoom_button.setAutoRaise(True)
+        self.zoom_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.zoom_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.zoom_button.clicked.connect(lambda: self.set_zoom(100))
         self.new = icon_button(G["add"])
         self.new.clicked.connect(self.new_note)
         self.remove = icon_button(G["delete"])
         self.remove.clicked.connect(self.delete_note)
+        self.tools.addWidget(self.zoom_button)
         self.tools.addWidget(self.new)
         self.tools.addWidget(self.remove)
         self.list = QListWidget()
@@ -1421,11 +1483,13 @@ class NotesCard(Card):
         self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.list.currentItemChanged.connect(self._picked)
         # A QTextEdit (kept to plain text) lines up each paragraph on its own side: Uyghur right, English left.
-        self.editor = QTextEdit()
+        self.editor = NoteEditor()
         self.editor.setAcceptRichText(False)
         self.editor.setObjectName("noteEditor")
-        self.highlighter = UyghurHighlighter(self.editor.document(), owner.fonts, 11)
+        self.highlighter = UyghurHighlighter(self.editor.document(), owner.fonts, self.text_size())
         self.editor.textChanged.connect(self._typed)
+        self.editor.zoomed.connect(lambda steps: self.set_zoom(self.zoom + steps * ZOOM_STEP))
+        self.editor.zoom_reset.connect(lambda: self.set_zoom(100))
         self.split = QSplitter(Qt.Orientation.Horizontal)
         self.split.setChildrenCollapsible(False)
         self.split.setHandleWidth(8)
@@ -1447,10 +1511,38 @@ class NotesCard(Card):
         self.title.setText(t("notes"))
         self.new.setToolTip(t("new_note"))
         self.remove.setToolTip(t("delete_note"))
+        self.zoom_button.setToolTip(t("zoom_reset"))
+        self.zoom_button.setFont(self.owner.fonts.ui(self.owner.lang, 9))
+        self._show_zoom()
         self.editor.setPlaceholderText(t("note_placeholder"))
-        self.editor.setFont(self.owner.fonts.ui(self.owner.lang, 11) if not self.editor.toPlainText() else
-                            self.owner.fonts.text("", 11))
+        self.editor.setFont(self.owner.fonts.ui(self.owner.lang, self.text_size()) if not self.editor.toPlainText()
+                            else self.owner.fonts.text("", self.text_size()))
         self._auto_direction()
+
+    # ---- zoom
+    def text_size(self) -> float:
+        return NOTE_SIZE * self.zoom / 100
+
+    def set_zoom(self, percent: int) -> None:
+        """The note's text at percent % (10 to 500, in steps of 10), kept for next time."""
+        percent = max(ZOOM_MIN, min(ZOOM_MAX, round(percent / ZOOM_STEP) * ZOOM_STEP))
+        if percent == self.zoom:
+            return
+        bar = self.editor.verticalScrollBar()
+        share = bar.value() / bar.maximum() if bar.maximum() else 0.0    # the same part of the note stays in view
+        self.zoom = percent
+        self.owner.settings.set("note_zoom", percent)
+        size = self.text_size()
+        self.editor.setFont(self.owner.fonts.text("", size) if self.editor.toPlainText() or self.current is not None
+                            else self.owner.fonts.ui(self.owner.lang, size))
+        self.highlighter.set_size(size)
+        bar.setValue(round(share * bar.maximum()))
+        self._show_zoom()
+
+    def _show_zoom(self) -> None:
+        """"120%" next to the buttons while the note isn't at 100 %, as in Notepad's status bar."""
+        self.zoom_button.setText(f"\u200e{self.zoom}%")
+        self.zoom_button.setVisible(self.zoom != 100)
 
     def _auto_direction(self) -> None:
         """Each paragraph of a note goes left-to-right or right-to-left by its own first letter."""
@@ -1507,8 +1599,8 @@ class NotesCard(Card):
         self._loading = True
         self.editor.setPlainText(note["body"] if note is not None else "")
         self._loading = False
-        self.editor.setFont(self.owner.fonts.text("", 11) if note is not None else
-                            self.owner.fonts.ui(self.owner.lang, 11))
+        self.editor.setFont(self.owner.fonts.text("", self.text_size()) if note is not None else
+                            self.owner.fonts.ui(self.owner.lang, self.text_size()))
         self._auto_direction()
         cursor = self.editor.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
@@ -1529,7 +1621,7 @@ class NotesCard(Card):
             self.list.insertItem(0, item)
             self.list.setCurrentItem(item)
             self.list.blockSignals(False)
-            self.editor.setFont(self.owner.fonts.text("", 11))
+            self.editor.setFont(self.owner.fonts.text("", self.text_size()))
             self.remove.setEnabled(True)
         item = self._item_for(self.current)
         if item is not None:
@@ -2369,9 +2461,8 @@ class TNotes(QObject):
     def on_hotkey(self, number: int = HOTKEY_OPEN) -> None:
         if number == HOTKEY_DRAW:
             self.toggle_drawing()
-        elif self.drawing is not None:
-            self.stop_drawing()                  # T-Notes would open under the drawing, where nobody sees it
-            self.show_window()
+        elif self.drawing is not None and not self.drawing.mouse_mode:
+            self.drawing.go_home()               # as the house button: T-Notes opens, the drawing and its bar stay
         elif self.window_in_front():
             self.hide_window()
         else:
@@ -2422,7 +2513,16 @@ class TNotes(QObject):
     # ---- draw mode (draw.py)
     def start_drawing(self, step_aside: bool = False) -> None:
         """Ctrl+Alt+D, the pen button and the menu come here. The shortcut draws on the screen just as it is; from
-        the button and the menu T-Notes steps aside first, and comes back when draw mode ends."""
+        the button and the menu T-Notes steps aside first, and comes back when draw mode ends. In mouse mode they
+        draw again, on the screen as it is then."""
+        if self.drawing is not None and self.drawing.mouse_mode and not self.quitting:
+            if step_aside and self.window.isVisible():
+                self._show_after_drawing = True
+                self.hide_window(quiet=True)
+                self.drawing.draw_again(wait_ms=350)          # until the window and the menu have faded out
+            else:
+                self.drawing.draw_again()
+            return
         if self.drawing is not None or self._draw_waiting or self.quitting:
             return
         self._draw_waiting = True
@@ -2448,10 +2548,11 @@ class TNotes(QObject):
             self.drawing.finish()
 
     def toggle_drawing(self) -> None:
-        if self.drawing is not None:
-            self.stop_drawing()
-        else:
+        """The draw shortcut: draw mode on, off again, or (from mouse mode) back to drawing."""
+        if self.drawing is None or self.drawing.mouse_mode:
             self.start_drawing()
+        else:
+            self.stop_drawing()
 
     def _drawing_finished(self) -> None:
         self.drawing = None
@@ -2472,6 +2573,22 @@ class TNotes(QObject):
 
     def log(self, text: str) -> None:
         log(text)
+
+    def screen_picture(self, window: QWidget) -> QPixmap:
+        """The screen under draw mode as it is now (after mouse mode; draw mode's own windows have stepped aside)."""
+        screen = window.screen() or QGuiApplication.primaryScreen()
+        return screen.grabWindow(0)
+
+    def focus(self, window: QWidget) -> None:
+        if IS_WINDOWS:
+            keys.focus_window(int(window.winId()), 0.3)
+
+    def open_tnotes(self) -> None:
+        """Draw mode's house button."""
+        self.show_window()
+
+    def shortcut_text(self, name: str) -> str:
+        return shortcut_label(self.settings.get(name))
 
     # ---- secrets and copying
     def with_vault(self, then) -> bool:
@@ -2807,6 +2924,9 @@ class TNotes(QObject):
                     "version": VERSION, "version_text": self._version_text, "pid": os.getpid(),
                     "update": self.update_state, "checking": self._update_busy,
                     "update_button": w.update_button.text() if not w.update_button.isHidden() else "",
+                    "note_zoom": w.notes.zoom, "note_size": round(w.notes.editor.font().pointSizeF(), 2),
+                    "zoom_label": w.notes.zoom_button.text() if not w.notes.zoom_button.isHidden() else "",
+                    "note_editor": screen_pixels(w.notes.editor.viewport()),
                     "dialogs": [" | ".join(label.text() for label in dialog.findChildren(QLabel) if label.text())
                                 for dialog in self.open_dialogs()]}
         if name == "grab":
@@ -2861,7 +2981,7 @@ class TNotes(QObject):
             return {"open": True, "window": int(d.winId()), "foreground": keys.foreground() if IS_WINDOWS else 0,
                     **d.state()}
         if name == "draw_grab":                          # the tests only grab the boards: never the real screen
-            self.drawing.grab().save(arg)
+            self.drawing.snapshot().save(arg)
             return {"ok": True}
         if name == "draw_close":
             self.stop_drawing()
@@ -3011,11 +3131,12 @@ class TNotes(QObject):
                                                     clip.bottomRight() + QPointF(4, 3)])]
         canvas.rebuild()
         self.settle()
-        canvas.grab().save(str(folder / f"draw-{name}.png"))
+        canvas.snapshot().save(str(folder / f"draw-{name}.png"))
         canvas.set_crop(box(w.codes).adjusted(-14, -14, 14, 14))      # the area tool: only the Codes part
         canvas.set_tool("crop")
         self.settle()
-        canvas.grab().save(str(folder / f"area-{name}.png"))
+        canvas.snapshot().save(str(folder / f"area-{name}.png"))
+        canvas.bar.hide()
         canvas.hide()
         canvas.deleteLater()
 

@@ -1,8 +1,9 @@
 """Checks draw mode (draw.py) without touching the real screen: a hidden draw window on a made-up screen, worked
 with made-up mouse and key events. It checks the tools, undo and redo, the eraser, the boards, the laser, pasting,
-moving, resizing and deleting pictures, copy, save, the area (copy or save one part) and what is remembered for
-next time. It also leaves pictures of the tool bar and the area (English and Uyghur) and of a drawing in
-test-output\\draw, to look at.
+moving, resizing and deleting pictures, copy, save, the area (copy or save one part), the mouse button (the
+drawing and the bar stay over the screen; drawing again pictures the screen anew), the house button and what is
+remembered for next time. It also leaves pictures of the tool bar and the area (English and Uyghur) and of a
+drawing in test-output\\draw, to look at.
 
     .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR]
 """
@@ -30,6 +31,7 @@ import tnotes  # noqa: E402
 
 W, H = 1600, 900
 LEFT, RIGHT, NONE = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton, Qt.MouseButton.NoButton
+NEW_SCREENS = ["#2d6a4f", "#7f1d1d", "#1e3a8a", "#6b21a8"]    # the made-up screen each time it is pictured anew
 results: list[tuple[str, bool, str]] = []
 
 
@@ -51,7 +53,8 @@ class Settings:
 
 
 class Host:
-    """What T-Notes gives draw mode: texts, fonts, settings, the pictures folder and the log."""
+    """What T-Notes gives draw mode: texts, fonts, settings, the pictures folder, the log, the screen as it is now,
+    the focus, opening T-Notes and the shortcuts."""
 
     def __init__(self, lang: str):
         locales = tnotes.load_locales()
@@ -59,6 +62,24 @@ class Host:
         self.fonts = tnotes.Fonts()
         self.settings = Settings()
         self.logged: list[str] = []
+        self.grabs = 0
+        self.opened = 0
+
+    def screen_picture(self, window) -> QImage:
+        """The screen "as it is now", after mouse mode: another colour each time, so the checks can tell."""
+        self.grabs += 1
+        image = QImage(W, H, QImage.Format.Format_RGB32)
+        image.fill(QColor(NEW_SCREENS[(self.grabs - 1) % len(NEW_SCREENS)]))
+        return image
+
+    def focus(self, window) -> None:
+        pass
+
+    def open_tnotes(self) -> None:
+        self.opened += 1
+
+    def shortcut_text(self, name: str) -> str:
+        return {"shortcut": "Ctrl+Alt+N", "draw_shortcut": "Ctrl+Alt+D"}.get(name, "")
 
     def t(self, name: str, /, **args) -> str:
         text = self.strings.get(name, name)
@@ -185,7 +206,7 @@ def main() -> int:
     key(w, Qt.Key.Key_P, "p")
     drag(w, [(80, 820)])
     check("a click with the pen makes a dot", items(w)[-1] == "pen" and len(items(w)) == 6, str(items(w)))
-    w.grab().save(str(OUT / "drawing.png"))
+    w.snapshot().save(str(OUT / "drawing.png"))
 
     # undo, redo, the eraser
     key(w, Qt.Key.Key_Z, "", ctrl)
@@ -230,7 +251,7 @@ def main() -> int:
           w.page.name == "black" and w.colour == "white",
           f"{w.page.name} {w.colour}")
     drag(w, line((300, 300), (900, 500)))
-    w.grab().save(str(OUT / "black-board.png"))
+    w.snapshot().save(str(OUT / "black-board.png"))
     key(w, Qt.Key.Key_K, "k")
     key(w, Qt.Key.Key_1, "1")
 
@@ -241,7 +262,7 @@ def main() -> int:
         mouse(w, QEvent.Type.MouseMove, point, NONE, LEFT)
     settle(app, 0.05)
     check("the laser draws a line", w.state()["laser"] > 10, str(w.state()["laser"]))
-    w.grab().save(str(OUT / "laser.png"))
+    w.snapshot().save(str(OUT / "laser.png"))
     mouse(w, QEvent.Type.MouseButtonRelease, (900, 600), LEFT, NONE)
     check("... that isn't kept", len(items(w)) == 6)
     settle(app, draw.LASER_FADE + 0.3)
@@ -266,7 +287,7 @@ def main() -> int:
     key(w, Qt.Key.Key_P, "p")
     drag(w, line((750, 400), (1000, 600)))
     check("the pen draws over the picture", items(w)[-2:] == ["picture", "pen"], str(items(w)))
-    w.grab().save(str(OUT / "picture.png"))
+    w.snapshot().save(str(OUT / "picture.png"))
     key(w, Qt.Key.Key_M, "m")
     drag(w, [(720, 380)])
     check("a click with the move tool chooses a picture", w.state()["selected"] is not None)
@@ -321,7 +342,7 @@ def main() -> int:
           inside == full.pixelColor(400, 300) and outside.lightness() < full.pixelColor(150, 150).lightness() - 20,
           f"inside {inside.name()} / {full.pixelColor(400, 300).name()}, outside {outside.name()} / "
           f"{full.pixelColor(150, 150).name()}")
-    w.grab().save(str(OUT / "area-en.png"))
+    w.snapshot().save(str(OUT / "area-en.png"))
     key(w, Qt.Key.Key_C, "", ctrl)
     settle(app)
     copied = QGuiApplication.clipboard().image()
@@ -435,6 +456,106 @@ def main() -> int:
           f"{len(items(w))} left")
     w.finish()
 
+    # the mouse button: the normal mouse for other windows, while the drawing and the bar stay
+    host = Host("en")
+    w = open_window(host, app)
+    check("the tool bar is a little window of its own, over the drawing", w.bar.isWindow() and w.bar.isVisible())
+    drag(w, line((200, 300), (420, 300)))
+    drag(w, line((200, 500), (420, 500)))
+    key(w, Qt.Key.Key_W, "w")
+    drag(w, line((400, 400), (800, 420)))                    # the white board has a drawing too
+    key(w, Qt.Key.Key_S, "s")
+    drag(w, line((600, 200), (1000, 500)))                   # and there is an area
+    w.bar.mouse.click()
+    settle(app)
+    state = w.state()
+    check("the mouse button lets the drawing window go; the drawing and the bar stay",
+          state["mouse"] and not w.isVisible() and state["ink"] and state["bar_shown"],
+          f"mouse {state['mouse']}, window {w.isVisible()}, drawing {state['ink']}, bar {state['bar_shown']}")
+    check("... with the screen's drawing (the board's waits) and the mouse button chosen",
+          w.page.name == "screen" and w.bar.mouse.isChecked() and not any(b.isChecked() for b in w.bar.tools.values())
+          and not w.bar.boards["white"].isChecked(), w.page.name)
+    check("... the area waits too, without its bar", state["crop"] == [600.0, 200.0, 400.0, 300.0]
+          and state["crop_bar"] is None, f"{state['crop']} {state['crop_bar']}")
+    check("the first time it says how to draw again", w.ink.toast.isVisible() and "Ctrl+Alt+D" in w.ink.toast.text(),
+          w.ink.toast.text())
+    look = w.pages["screen"].background.copy()            # how it looks: the screen, the drawing over it, the bar
+    p = QPainter(look)
+    p.drawPixmap(QPoint(0, 0), w.ink.grab())
+    p.drawPixmap(w.bar.pos() - w.geometry().topLeft(), w.bar.grab())
+    p.end()
+    look.save(str(OUT / "mouse-mode.png"))
+    ratio = w.ink.devicePixelRatioF()
+
+    def alpha(x: float, y: float) -> int:
+        return w.ink.picture().pixelColor(round(x * ratio), round(y * ratio)).alpha()
+
+    check("the drawing shows over the real screen: see-through everywhere but its lines",
+          alpha(300, 300) > 200 and alpha(300, 500) > 200 and alpha(300, 400) == 0 and alpha(1200, 800) == 0,
+          f"{alpha(300, 300)} {alpha(300, 500)} {alpha(300, 400)} {alpha(1200, 800)}")
+    w.bar.undo.click()
+    settle(app)
+    check("undo works in mouse mode, and the drawing over the screen follows",
+          items(w, "screen") == ["pen"] and alpha(300, 500) == 0 and alpha(300, 300) > 200, str(items(w, "screen")))
+    w.bar.home.click()
+    settle(app)
+    check("the house button opens T-Notes, and mouse mode stays", host.opened == 1 and w.mouse_mode, str(host.opened))
+    w.bar.tools["marker"].click()
+    state = w.state()
+    check("a pen on the bar draws again: first the drawing and the bar step aside",
+          state["returning"] and not state["ink"] and not state["bar_shown"] and not w.isVisible())
+    settle(app, 0.4)
+    state = w.state()
+    check("... then the screen is pictured anew, as it is now, and the marker draws over it",
+          host.grabs == 1 and not state["mouse"] and w.isVisible() and state["bar_shown"] and not state["ink"]
+          and w.tool == "marker" and w.bar.tools["marker"].isChecked()
+          and w.pages["screen"].background.pixelColor(5, 5) == QColor(NEW_SCREENS[0]),
+          f"grabs {host.grabs}, mouse {state['mouse']}, tool {w.tool}")
+    check("... the drawing, the board's drawing and the area are as they were",
+          items(w, "screen") == ["pen"] and items(w, "white") == ["pen"]
+          and state["crop"] == [600.0, 200.0, 400.0, 300.0] and state["crop_bar"] is not None,
+          f"{state['items']} {state['crop']}")
+    drag(w, line((300, 700), (700, 720)))
+    check("the marker draws on the new picture of the screen", items(w, "screen") == ["pen", "marker"],
+          str(items(w, "screen")))
+    w.crop_bar.clear.click()
+    w.bar.mouse.click()
+    settle(app)
+    w.bar.boards["white"].click()
+    settle(app, 0.4)
+    check("a board button in mouse mode draws again, on that board",
+          w.page.name == "white" and not w.mouse_mode and host.grabs == 2 and items(w) == ["pen"],
+          f"{w.page.name} {w.mouse_mode} {host.grabs}")
+    key(w, Qt.Key.Key_W, "w")
+    w.bar.mouse.click()
+    settle(app)
+    QGuiApplication.clipboard().setText("just text")
+    settle(app)
+    w.bar.copy.click()
+    settle(app, 0.4)
+    copied = QGuiApplication.clipboard().image()
+    check("Copy in mouse mode pictures the screen as it is then, with the drawing on it",
+          (copied.width(), copied.height()) == (W, H) and copied.pixelColor(5, 5) == QColor(NEW_SCREENS[2])
+          and copied.pixelColor(300, 300) != QColor(NEW_SCREENS[2]) and not w.mouse_mode,
+          f"{copied.width()} x {copied.height()}, {copied.pixelColor(5, 5).name()}")
+    w.bar.mouse.click()
+    settle(app)
+    check("the hint shows only the first time", not w.ink.toast.isVisible(), w.ink.toast.text())
+    w.set_tool("arrow")
+    w.set_colour("blue")
+    settle(app, 0.4)
+    check("two choices while the screen is pictured anew: one picture, and both count",
+          host.grabs == 4 and (w.tool, w.colour) == ("arrow", "blue") and not w.mouse_mode,
+          f"grabs {host.grabs}, {w.tool} {w.colour}")
+    w.bar.mouse.click()
+    settle(app)
+    finished = []
+    w.finished.connect(lambda: finished.append(True))
+    w.bar.close_button.click()
+    check("the close button ends draw mode from mouse mode too: the drawing and the bar go",
+          finished == [True] and not w.bar.isVisible() and not w.ink.isVisible())
+    settle(app)
+
     # pictures of the tool bar in English and Uyghur (right to left)
     for lang in ("en", "ug"):
         host = Host(lang)
@@ -451,11 +572,12 @@ def main() -> int:
                                                                                    bar[0] + bar[2]) - end) <= 1,
               str(bar))
         if lang != "en":
-            w.grab().save(str(OUT / f"area-{lang}.png"))
+            w.snapshot().save(str(OUT / f"area-{lang}.png"))
         missing = [name for name in [f"draw_{n}" for n in list(draw.COLOURS) + list(draw.TOOLS)]
                    + ["draw_undo", "draw_clear", "draw_white_board", "draw_black_board", "draw_paste", "draw_copy",
                       "draw_save", "draw_close", "draw_hint", "draw_grip", "draw_copied", "draw_saved",
-                      "draw_save_failed", "draw_no_picture", "draw_crop_hint", "draw_crop_clear"]
+                      "draw_save_failed", "draw_no_picture", "draw_crop_hint", "draw_crop_clear", "draw_mouse",
+                      "draw_mouse_hint", "draw_home"]
                    if name not in tnotes.load_locales().get(lang, {})]
         check(f"every draw mode text is there in {lang}", not missing, ", ".join(missing))
         w.finish()

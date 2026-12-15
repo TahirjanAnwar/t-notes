@@ -10,8 +10,15 @@ and in recordings like any other window.
     files can be dragged in. The move tool moves them, a corner resizes them, Delete removes the chosen one.
   - Ctrl+C copies the page as one picture, Ctrl+S saves it as a PNG; Ctrl+Z undoes; Esc ends draw mode
   - the area tool (S) picks one part of the page, to move and resize; then Copy and Save take only that part
+  - the mouse button gives the normal mouse back, to click and type in other windows: the drawing stays over the
+    real screen (a see-through window that lets every click through) and the bar stays. A pen, a colour or the draw
+    shortcut draw again, on a new picture of the screen as it is then. The house button does the same and opens
+    T-Notes.
+The bar is a little window of its own, so it can still be clicked while the drawing lets the clicks through.
 It knows nothing else about T-Notes: the app (the host) gives it its texts, fonts, settings and the folder for
-saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log().
+saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log(); and for
+the mouse button host.screen_picture() (the screen as it is now), host.focus(), host.open_tnotes() and
+host.shortcut_text().
 """
 from __future__ import annotations
 
@@ -43,7 +50,10 @@ GLYPHS = {"pen": "", "marker": "", "arrow": "", "box": "", "circle":
           "eraser": "", "move": "", "undo": "", "clear": "", "paste": "",
           "copy": "", "save": "", "close": ""}
 GLYPHS["crop"] = ""         # Crop: the area tool
+GLYPHS["mouse"] = ""        # Mouse: the normal mouse, for other windows
+GLYPHS["home"] = ""         # Home: open T-Notes
 CROP_DIM = QColor(0, 0, 0, 115)   # how much darker the page gets around the area
+STEP_ASIDE_MS = 150               # how long the drawing and the bar are away while the screen is pictured again
 CROP_MIN = 8                      # the smallest area a corner or a side can make, in screen points
 VK_ADD, VK_SUBTRACT, VK_OEM_PLUS, VK_OEM_MINUS = 0x6B, 0x6D, 0xBB, 0xBD
 
@@ -353,15 +363,22 @@ def short_path(path: Path) -> str:
 # ---------------------------------------------------------------- the tool bar
 
 class Toolbar(QFrame):
-    """The bar at the top: colours, tools, undo and clear, the boards, pictures, close. Its edges move it."""
+    """The bar at the top: T-Notes, colours, the mouse and the tools, undo and clear, the boards, pictures, close.
+    It is a little window of its own, over the drawing: it stays (and can be clicked) when the mouse button lets the
+    drawing window go. It never takes the keys from the window that has them. Its edges move it."""
 
     def __init__(self, canvas: "DrawWindow"):
-        super().__init__(canvas)
+        super().__init__(canvas, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.canvas = canvas
         self.moved = False
         self._grab: QPointF | None = None
+        self.setWindowTitle("T-Notes - draw bar")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)      # the round corners
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)         # also in mouse mode, when it isn't active
         self.setObjectName("drawBar")
-        self.setStyleSheet("QFrame#drawBar { background: #1b1c22; border: 1px solid #3a3b45; border-radius: 12px; }"
+        self.setStyleSheet("QFrame#drawBar { background: transparent; border: none; }"     # painted in paintEvent
                            "QFrame#drawLine { background: #3a3b45; border: none; }")
         self.setCursor(Qt.CursorShape.SizeAllCursor)          # everything between the buttons moves the bar
         row = QHBoxLayout(self)
@@ -371,6 +388,9 @@ class Toolbar(QFrame):
         self.grip.setPixmap(self._grip_pixmap())
         row.addWidget(self.grip)
         row.addSpacing(6)
+        self.home = self._button("home", row=row)
+        self.home.clicked.connect(lambda: canvas.go_home())
+        self._line(row)
 
         self.colours: dict[str, QToolButton] = {}
         group = QButtonGroup(self)
@@ -380,8 +400,11 @@ class Toolbar(QFrame):
             group.addButton(button)
             self.colours[name] = button
         self._line(row)
-        self.tools: dict[str, QToolButton] = {}
         group = QButtonGroup(self)
+        self.mouse = self._button("mouse", checkable=True, row=row)    # chosen instead of a tool in mouse mode
+        self.mouse.clicked.connect(lambda: canvas.use_mouse())
+        group.addButton(self.mouse)
+        self.tools: dict[str, QToolButton] = {}
         for name in TOOLS:
             button = self._button(name, checkable=True, row=row)
             button.clicked.connect(lambda checked=False, n=name: canvas.set_tool(n))
@@ -456,27 +479,42 @@ class Toolbar(QFrame):
                 (self.save, "draw_save", "Ctrl+S"), (self.close_button, "draw_close", "Esc")]
         for button, name, key in tips:
             button.setToolTip(f"{t(name)}  ({key})")
+        self.mouse.setToolTip(t("draw_mouse"))
+        home_key = self.canvas.host.shortcut_text("shortcut")
+        self.home.setToolTip(f"{t('draw_home')}  ({home_key})" if home_key else t("draw_home"))
         self.setToolTip(t("draw_grip"))
 
     def sync(self) -> None:
-        """Shows what is chosen: the colour, the tool and the board."""
+        """Shows what is chosen: the colour, the tool (or the mouse) and the board."""
         c = self.canvas
         self.colours[c.colour].setChecked(True)
-        self.tools[c.tool].setChecked(True)
+        (self.mouse if c.mouse_mode else self.tools[c.tool]).setChecked(True)
         for name, button in self.boards.items():
             button.setChecked(c.page.name == name)
         self.undo.setEnabled(bool(c.page.undo))
         self.clear.setEnabled(bool(c.page.items))
 
+    def paintEvent(self, event):
+        """The dark bar with round corners (a see-through window doesn't paint a style sheet's background)."""
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor("#3a3b45"), 1))
+        p.setBrush(QColor("#1b1c22"))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
+        p.end()
+
     def place(self) -> None:
-        """At the top in the middle, or where it was moved to (but never off the screen)."""
+        """At the top in the middle of the drawing's screen, or where it was moved to (but never off that screen).
+        The bar is a window of its own, so it is placed in desktop points."""
         self.adjustSize()
-        parent = self.parentWidget()
+        area = self.canvas.geometry()
         if self.moved:
-            x, y = self.x(), self.y()
+            x, y = self.x() - area.x(), self.y() - area.y()
         else:
-            x, y = (parent.width() - self.width()) // 2, 14
-        self.move(max(0, min(x, parent.width() - self.width())), max(0, min(y, parent.height() - self.height())))
+            x, y = (area.width() - self.width()) // 2, 14
+        x = max(0, min(x, area.width() - self.width()))
+        y = max(0, min(y, area.height() - self.height()))
+        self.move(area.x() + x, area.y() + y)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -556,6 +594,56 @@ class CropBar(QFrame):
         event.accept()
 
 
+class InkWindow(QWidget):
+    """Mouse mode: the drawing of the screen page alone, over the real screen. It is see-through, and every click and
+    key goes through it to the windows underneath."""
+
+    def __init__(self, canvas: "DrawWindow"):
+        super().__init__(canvas, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.canvas = canvas
+        self.setWindowTitle("T-Notes - drawing")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.layer: QImage | None = None
+        self.toast = QLabel(self)
+        self.toast.setObjectName("toast")
+        self.toast.setWordWrap(True)
+        self.toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.toast.hide()
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self.toast.hide)
+
+    def refresh(self) -> None:
+        self.layer = None
+        self.update()
+
+    def picture(self) -> QImage:
+        """The drawing on a see-through page, as it shows."""
+        ratio = self.devicePixelRatioF()
+        wanted = QSize(round(self.width() * ratio), round(self.height() * ratio))
+        if self.layer is None or self.layer.size() != wanted or self.layer.devicePixelRatio() != ratio:
+            self.layer = self.canvas.render(self.canvas.pages["screen"], ratio, background=False)
+        return self.layer
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.drawImage(QPointF(0, 0), self.picture())
+        p.end()
+
+    def show_toast(self, text: str, ms: int) -> None:
+        self.toast.setText(text)
+        self.toast.setFont(self.canvas.host.text_font(text, 10.5))
+        self.toast.setMaximumWidth(min(720, max(240, self.width() - 80)))
+        self.toast.adjustSize()
+        self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 48)
+        self.toast.show()
+        self._toast_timer.start(ms)
+
+
 # ---------------------------------------------------------------- the screen to draw on
 
 class DrawWindow(QWidget):
@@ -585,17 +673,12 @@ class DrawWindow(QWidget):
             value = prefs.get(kind)
             self.sizes[kind] = min(high, max(low, float(value))) if isinstance(value, (int, float)) else start
 
-        image = shot.toImage() if isinstance(shot, QPixmap) else QImage(shot)
-        if image.isNull():                         # the screen couldn't be read (a locked screen): draw on black
-            image = QImage(self.area.size(), QImage.Format.Format_RGB32)
-            image.fill(QColor("#000000"))
-        if image.width() != self.area.width() and self.area.width() > 0:
-            image.setDevicePixelRatio(image.width() / self.area.width())    # the screen's real pixels
-        self.shot_ratio = image.devicePixelRatio()
-        self.pages = {"screen": Page("screen", image)}
+        self.pages = {"screen": Page("screen", QImage())}
         for name, colour in BOARDS.items():
             self.pages[name] = Page(name, QColor(colour))
         self.page = self.pages["screen"]
+        self.shot_ratio = 1.0
+        self.set_screen(shot)
 
         self.layer: QImage | None = None           # the background and every finished line, ready to show
         self.fast = False                          # quicker, rougher pictures while one is being dragged
@@ -615,11 +698,18 @@ class DrawWindow(QWidget):
         self.crop_drag: tuple | None = None        # making, moving or resizing it: kind, start, rect, the area before
         self._crop_moved = False
         self._done = False
+        self.mouse_mode = False                    # the normal mouse: this window is away, the ink window shows
+        self._returning = False                    # on the way back from mouse mode (the screen is pictured again)
+        self._then: list = []                      # what to do once drawing is back: the buttons that were clicked
 
         self.laser_timer = QTimer(self)
         self.laser_timer.setInterval(16)
         self.laser_timer.timeout.connect(self._laser_tick)
+        self._return_timer = QTimer(self)
+        self._return_timer.setSingleShot(True)
+        self._return_timer.timeout.connect(self._back_to_drawing)
         self.bar = Toolbar(self)
+        self.ink = InkWindow(self)
         self.crop_bar = CropBar(self)
         self.toast = QLabel(self)
         self.toast.setObjectName("toast")
@@ -641,8 +731,32 @@ class DrawWindow(QWidget):
         self.activateWindow()
         self.setFocus()
         self.update_cursor()
+        self._show_own(self.bar)
         if hint:
             self.show_toast(self.host.t("draw_hint"), 9000)
+
+    def _show_own(self, window: QWidget) -> None:
+        """Shows the bar or the ink window, windows of their own, on this window's screen and over it."""
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):     # the tests and the README pictures
+            window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        if window is self.bar:
+            window.place()
+        else:
+            window.setGeometry(self.geometry())
+        window.show()
+        window.raise_()
+
+    def set_screen(self, shot: QPixmap | QImage) -> None:
+        """The picture of the screen to draw on (at the start, and again after mouse mode)."""
+        image = shot.toImage() if isinstance(shot, QPixmap) else QImage(shot)
+        if image.isNull():                         # the screen couldn't be read (a locked screen): draw on black
+            image = QImage(self.area.size(), QImage.Format.Format_RGB32)
+            image.fill(QColor("#000000"))
+        if image.width() != self.area.width() and self.area.width() > 0:
+            image.setDevicePixelRatio(image.width() / self.area.width())    # the screen's real pixels
+        self.shot_ratio = image.devicePixelRatio()
+        self.pages["screen"].background = image
+        self.layer = None
 
     def finish(self) -> None:
         """Esc, the close button and the shortcut end draw mode. The drawing goes; the choices are remembered."""
@@ -650,15 +764,87 @@ class DrawWindow(QWidget):
             return
         self._done = True
         self.laser_timer.stop()
+        self._return_timer.stop()
         prefs = self.host.settings.get("draw")
         prefs = dict(prefs) if isinstance(prefs, dict) else {}
         if self.tool in REMEMBERED_TOOLS:
             prefs["tool"] = self.tool
         prefs.update(colour=self.colour, **{kind: round(size, 1) for kind, size in self.sizes.items()})
         self.host.settings.set("draw", prefs)
+        self.ink.hide()
+        self.bar.hide()
         self.hide()
         self.finished.emit()
         self.deleteLater()
+
+    # ---- the mouse button: the normal mouse for other windows, and back to drawing
+    def use_mouse(self, hint: bool = True) -> None:
+        """Gives the normal mouse back, to click and type in other windows. The drawing of the screen stays over the
+        real screen (it lets every click through) and the bar stays. The board's drawing waits for its board."""
+        busy = self.current is not None or self.drag is not None or self.crop_drag is not None or self.erasing
+        if self.mouse_mode or self._done or busy:
+            self.bar.sync()                        # a click while a line is still being drawn changes nothing
+            return
+        self.mouse_mode = True
+        self.page = self.pages["screen"]
+        self.selected = self.hovered = None
+        self.trail.clear()
+        self.laser_down = False
+        self.laser_timer.stop()
+        self.toast.hide()
+        self.crop_bar.hide()                       # the area waits too: it is back when drawing is
+        self.ink.refresh()
+        self._show_own(self.ink)                   # the drawing shows over the real screen before this window goes
+        self.hide()                                # and Windows gives the keys to the window under it again
+        self.bar.raise_()
+        self.bar.sync()
+        prefs = self.host.settings.get("draw")
+        prefs = dict(prefs) if isinstance(prefs, dict) else {}
+        if hint and not prefs.get("mouse_hint"):  # the first time: how to draw again
+            prefs["mouse_hint"] = True
+            self.host.settings.set("draw", prefs)
+            self.ink.show_toast(self.host.t("draw_mouse_hint", key=self.host.shortcut_text("draw_shortcut")), 7000)
+
+    def go_home(self) -> None:
+        """The house button: T-Notes opens; the drawing and the bar stay, with the normal mouse."""
+        self.use_mouse(hint=False)
+        if self.mouse_mode:
+            self.host.open_tnotes()
+
+    def draw_again(self, then=None, wait_ms: int = STEP_ASIDE_MS) -> None:
+        """From mouse mode back to drawing: the drawing and the bar step aside for a moment, the screen is pictured
+        again as it is now, and the drawing goes on over it. `then` runs after that (the button that was clicked;
+        buttons clicked while stepping aside all count, in turn)."""
+        if self._done:
+            return
+        if not self.mouse_mode:
+            if then is not None:
+                then()
+            return
+        if then is not None:
+            self._then.append(then)
+        if self._returning:
+            return
+        self._returning = True
+        self.ink.toast.hide()                      # the hint was for that time only
+        self.ink.hide()
+        self.bar.hide()
+        self._return_timer.start(wait_ms)
+
+    def _back_to_drawing(self) -> None:
+        self._returning = False
+        if self._done or not self.mouse_mode:
+            return
+        self.set_screen(self.host.screen_picture(self))
+        self.mouse_mode = False
+        self.open()
+        self.host.focus(self)
+        if self.crop is not None:
+            self.set_crop(self.crop)               # the area and its bar, on the new picture
+        pending, self._then = self._then, []
+        for then in pending:
+            then()
+        self.bar.sync()
 
     def closeEvent(self, event):                   # Alt+F4
         event.accept()
@@ -669,17 +855,22 @@ class DrawWindow(QWidget):
         """Draws everything again (after undo, erasing, moving a picture or another page)."""
         self.layer = None
         self.update()
+        if self.mouse_mode:
+            self.ink.refresh()                     # undo and clear also work in mouse mode
         self.bar.sync()
 
-    def render(self, page: Page, ratio: float) -> QImage:
+    def render(self, page: Page, ratio: float, background: bool = True) -> QImage:
+        """The page as a picture; without its background: only the drawing, on a see-through page (mouse mode)."""
         size = self.size()
         image = QImage(max(1, round(size.width() * ratio)), max(1, round(size.height() * ratio)),
                        QImage.Format.Format_ARGB32_Premultiplied)
         image.setDevicePixelRatio(ratio)
-        if isinstance(page.background, QColor):
+        if not background:
+            image.fill(Qt.GlobalColor.transparent)
+        elif isinstance(page.background, QColor):
             image.fill(page.background)
         p = QPainter(image)
-        if isinstance(page.background, QImage):
+        if background and isinstance(page.background, QImage):
             p.drawImage(QRectF(0, 0, size.width(), size.height()), page.background)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not self.fast)
@@ -836,6 +1027,9 @@ class DrawWindow(QWidget):
         return QColor(COLOURS[self.colour])
 
     def set_tool(self, name: str) -> None:
+        if self.mouse_mode:                        # a tool in mouse mode means drawing again
+            self.draw_again(lambda: self.set_tool(name))
+            return
         if name not in TOOLS or self.current is not None or self.drag is not None or self.crop_drag is not None:
             return
         self.tool = name
@@ -848,6 +1042,9 @@ class DrawWindow(QWidget):
             self.show_toast(self.host.t("draw_crop_hint"), 5000)
 
     def set_colour(self, name: str) -> None:
+        if self.mouse_mode:
+            self.draw_again(lambda: self.set_colour(name))
+            return
         if name not in COLOURS:
             return
         self.colour = name
@@ -866,6 +1063,9 @@ class DrawWindow(QWidget):
 
     def show_page(self, name: str) -> None:
         """W, K and the board buttons: the white or black board, and back to the screen with the same key."""
+        if self.mouse_mode:
+            self.draw_again(lambda: self.show_page(name))
+            return
         if name == self.page.name:
             name = "screen"
         if name not in self.pages or self.current is not None:
@@ -936,6 +1136,9 @@ class DrawWindow(QWidget):
 
     # ---- pictures
     def paste(self) -> None:
+        if self.mouse_mode:
+            self.draw_again(self.paste)
+            return
         images = pictures_from(QGuiApplication.clipboard().mimeData())
         if images:
             self.add_pictures(images)
@@ -1327,12 +1530,18 @@ class DrawWindow(QWidget):
         elif self.drag is None and not self.erasing:
             self.finish()
 
-    # ---- copy and save
+    # ---- copy and save (in mouse mode: of the screen as it is then, so drawing comes back first)
     def copy(self) -> None:
+        if self.mouse_mode:
+            self.draw_again(self.copy)
+            return
         QGuiApplication.clipboard().setImage(self.picture())
         self.show_toast(self.host.t("draw_copied"))
 
     def save(self) -> None:
+        if self.mouse_mode:
+            self.draw_again(self.save)
+            return
         folder = Path(self.host.pictures_folder())
         name = time.strftime("T-Notes %Y-%m-%d %H.%M.%S")
         try:
@@ -1367,14 +1576,34 @@ class DrawWindow(QWidget):
         else:
             self.show_toast(self.host.t("draw_no_picture"), 4500)
 
-    # ---- for the tests
+    # ---- for the README pictures and the tests
+    def snapshot(self) -> QPixmap:
+        """This window as it looks, with the bar (a window of its own) where it is on it."""
+        picture = self.grab()
+        if self.bar.isVisible():
+            p = QPainter(picture)
+            p.drawPixmap(self.bar.pos() - self.geometry().topLeft(), self.bar.grab())
+            p.end()
+        return picture
+
     def state(self) -> dict:
         def rect(r: QRectF) -> list[float]:
             return [round(r.x(), 1), round(r.y(), 1), round(r.width(), 1), round(r.height(), 1)]
 
+        def on_bar(button: QWidget) -> list[float]:
+            """Where a button of the bar is, in this window's points (the bar is a window of its own)."""
+            corner = button.mapToGlobal(QPoint(0, 0)) - self.geometry().topLeft()
+            return rect(QRectF(corner.x(), corner.y(), button.width(), button.height()))
+
         bar = self.crop_bar
         buttons = {name: rect(QRectF(QRect(button.mapTo(self, QPoint(0, 0)), button.size())))
                    for name, button in (("copy", bar.copy), ("save", bar.save), ("clear", bar.clear))}
+        tools = self.bar
+        bar_buttons = {name: on_bar(button) for name, button in
+                       [("home", tools.home), ("mouse", tools.mouse), ("undo", tools.undo), ("clear", tools.clear),
+                        ("copy", tools.copy), ("close", tools.close_button), ("white", tools.boards["white"])]
+                       + list(tools.tools.items()) + [(f"colour-{n}", b) for n, b in tools.colours.items()]}
+        place = tools.pos() - self.geometry().topLeft()
         return {"visible": self.isVisible(), "page": self.page.name, "tool": self.tool, "colour": self.colour,
                 "sizes": {kind: round(size, 2) for kind, size in self.sizes.items()},
                 "items": {name: [item.kind if isinstance(item, Stroke) else "picture" for item in page.items]
@@ -1384,7 +1613,10 @@ class DrawWindow(QWidget):
                 "undo": len(self.page.undo), "saved": [str(path) for path in self.saved],
                 "toast": self.toast.text() if self.toast.isVisible() else "",
                 "geometry": [self.x(), self.y(), self.width(), self.height()], "ratio": self.devicePixelRatioF(),
-                "laser": len(self.trail), "bar": [self.bar.x(), self.bar.y(), self.bar.width(), self.bar.height()],
+                "laser": len(self.trail), "bar": [place.x(), place.y(), tools.width(), tools.height()],
+                "bar_shown": tools.isVisible(), "bar_buttons": bar_buttons,
+                "bar_window": int(tools.winId()) if tools.isVisible() else 0,
+                "mouse": self.mouse_mode, "returning": self._returning, "ink": self.ink.isVisible(),
                 "crop": rect(self.crop) if self.crop is not None else None,
                 "crop_bar": rect(QRectF(bar.geometry())) if bar.isVisible() else None,
                 "crop_buttons": buttons if bar.isVisible() else None, "cursor": self.cursor().shape().name}

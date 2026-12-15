@@ -11,6 +11,8 @@ Press **Ctrl+Alt+D** to draw on the screen: to show something in a presentation,
 - **Today**: the plan for the day, as a checklist. What you don't finish moves to the next day by itself.
   The arrows show other days. Double-click a task to change it; right-click to move it.
 - **Notes**: just write: it saves by itself. The first line is the note's name.
+  Ctrl + the mouse wheel makes the text bigger or smaller, as in Notepad (also Ctrl + plus / minus; Ctrl+0 goes
+  back to 100%).
 - **Codes**: commands, code and keys. One click copies them.
   Tick **Secret** for passwords and API keys: they are locked with a PIN, and a copied secret
   leaves the clipboard after 30 seconds (it is not kept in the Win+V history either).
@@ -41,6 +43,11 @@ The screen holds still and you draw on it. **Esc** ends it.
 - **Only one part**: press **S** (or click the crop button) and drag over the part you want. Drag inside it to move
   it, or a corner or a side to make it bigger or smaller. Copy and Save (also the buttons next to it) then take only
   that part. Esc removes the area.
+- **The mouse button** (next to the pen) gives you the normal mouse back, to click and type in your other windows.
+  Your drawing and the bar stay on the screen. To draw again, click a pen or a colour, or press Ctrl+Alt+D:
+  the drawing goes on over the screen as it is then.
+- **The house button** opens T-Notes, and your drawing stays (with the normal mouse). Ctrl+Alt+N does the same
+  while you draw.
 - Ctrl+Z undoes, Ctrl+Y does it again. The bin button clears the page. A mouse, a pen or a touch screen all work.
 
 ![Copy or save only one part](docs/screenshot-area.png)
@@ -53,7 +60,7 @@ The screen holds still and you draw on it. **Esc** ends it.
 | A | arrow | W / K | white / black board |
 | R | box | Ctrl+C / Ctrl+S | copy / save as a picture |
 | C | circle | Delete | remove the chosen picture |
-| E | eraser | Esc | end draw mode |
+| E | eraser | Esc | end draw mode (also the ✕ button) |
 
 Draw mode is a window over the whole screen, so people see your drawing when you share your whole screen in Zoom,
 Teams or Meet, and screen recordings have it too.
@@ -133,10 +140,11 @@ Checks:
 
 - `check_store.py`: the data part (tasks, notes, codes, clipboard, PIN lock)
 - `check_draw.py`: draw mode on a made-up screen: every tool, undo, the boards, pasting, moving and resizing
-  pictures, copy and save, the area for one part, the keys, the speed with many lines, and its texts in all five
-  languages
-- `check_app.py`: the real window with real keystrokes and mouse (draw mode too), in a test copy with its own data.
-  With `--exe` it checks the built `T-Notes.exe` the same way.
+  pictures, copy and save, the area for one part, the mouse and house buttons, the keys, the speed with many lines,
+  and its texts in all five languages
+- `check_app.py`: the real window with real keystrokes and mouse (draw mode too, and its mouse button over Notepad;
+  the note's text size), in a test copy with its own data. With `--exe` it checks the built `T-Notes.exe` the same
+  way.
 - `check_update.py`: the update button for real. A copy of the built `T-Notes.exe` updates itself from a little
   server on this PC that plays GitHub (a damaged download is refused, a good one is swapped in), and a test clone
   updates itself with `git pull`. Build `dist\T-Notes.exe` first.

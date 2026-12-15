@@ -5,14 +5,17 @@ It works them with real keystrokes and checks that:
   - the shortcut opens T-Notes over another program, closes it again when it is in front; Esc hides it
   - copied text lands in the Clipboard list, but not copies marked private, nor T-Notes' own copies
   - a copied secret is marked private (not in Win+V history) and leaves the clipboard after 30 seconds
-  - the languages switch, search works, a note saves itself
-  - a second start shows the first copy's window; after a restart everything is still there
+  - the languages switch, search works, a note saves itself; Ctrl + the real mouse wheel, Ctrl + plus / minus and
+    Ctrl+0 change the note's text size (as in Notepad)
+  - a second start shows the first copy's window; after a restart everything is still there, the text size too
   - draw mode (test shortcut Ctrl+Alt+F12), with the real mouse and keys: lines, keys for tools and colours, the
     right button rubs out, Ctrl+Z, the white board, pasting and moving a picture, Ctrl+C, Ctrl+S, the area (make,
     move and resize it; Ctrl+C, its Copy button and Ctrl+S take only that part; its remove button and Esc take it
-    away), Esc, the pen button (T-Notes steps aside and comes back) and the T-Notes shortcut while drawing. Copy and
-    save only run on the white board, so no picture of the real screen is copied or saved; the mouse goes back where
-    it was.
+    away), Esc and the pen button (T-Notes steps aside and comes back). Copy and save only run on the white board,
+    so no picture of the real screen is copied or saved; the mouse goes back where it was.
+  - the draw bar's mouse button over Notepad: the drawing stays over the screen, a real click goes through it to
+    Notepad and typing goes there; a pen on the bar draws again. The house button and the T-Notes shortcut open
+    T-Notes and keep the drawing; the draw shortcut draws again; the close button ends it all.
 It waits until nobody has touched the keyboard or mouse for a few seconds and stops at once if the window it is
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
 or picture) and never touches the real T-Notes data or the start-with-Windows list.
@@ -83,6 +86,38 @@ CF_UNICODETEXT, CF_DIB = 13, 8
 INPUT_MOUSE = 0
 MOUSE_MOVE, MOUSE_ABSOLUTE, MOUSE_VIRTUALDESK = 0x0001, 0x8000, 0x4000
 MOUSE_BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010)}     # down, up
+MOUSE_WHEEL, WHEEL_STEP = 0x0800, 120
+VK_OEM_PLUS, VK_OEM_MINUS = 0xBB, 0xBD
+SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
+SRCCOPY, CAPTUREBLT = 0x00CC0020, 0x40000000
+WM_GETTEXT = 0x000D
+BLUE = (0x0a, 0x84, 0xff)                         # draw mode's blue (key 4)
+DRAW_WINDOWS = ("T-Notes - draw bar", "T-Notes - drawing")
+gdi32 = ctypes.WinDLL("gdi32")
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowExW.restype = wintypes.HWND
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                wintypes.UINT]
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageW.restype = ctypes.c_ssize_t
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.GetDC.restype = wintypes.HDC
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.SelectObject.restype = wintypes.HGDIOBJ
+gdi32.BitBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HDC,
+                         ctypes.c_int, ctypes.c_int, wintypes.DWORD]
+gdi32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.GetPixel.restype = wintypes.DWORD
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
 
 results: list[tuple[str, bool, str]] = []
 
@@ -184,6 +219,71 @@ def cursor_position() -> tuple[int, int]:
     point = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(point))
     return point.x, point.y
+
+
+def ctrl_wheel(clicks: int) -> None:
+    """Ctrl + turning the real mouse wheel, clicks > 0 up (away from you), all as one piece of input."""
+    events = [winkeys._key(winkeys.VK_CONTROL)]
+    for _ in range(abs(clicks)):
+        event = winkeys.INPUT(type=INPUT_MOUSE)
+        event.u.mi = winkeys.MOUSEINPUT(0, 0, (WHEEL_STEP if clicks > 0 else -WHEEL_STEP) & 0xFFFFFFFF, MOUSE_WHEEL, 0,
+                                        0)
+        events.append(event)
+    events.append(winkeys._key(winkeys.VK_CONTROL, True))
+    winkeys.send(events)
+    time.sleep(0.3)
+
+
+def root_at(x: int, y: int) -> int:
+    """The window a click at x, y would reach (a see-through drawing lets clicks through, so it isn't one)."""
+    return winkeys.top_level(user32.WindowFromPoint(wintypes.POINT(x, y)) or 0)
+
+
+def window_rect(hwnd: int) -> tuple[int, int, int, int]:
+    rect = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def screen_pixel(x: int, y: int) -> tuple[int, int, int]:
+    """One pixel of the screen as you see it, see-through windows included. It is only read, never kept."""
+    screen = user32.GetDC(None)
+    memory = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateCompatibleBitmap(screen, 1, 1)
+    old = gdi32.SelectObject(memory, bitmap)
+    gdi32.BitBlt(memory, 0, 0, 1, 1, screen, x, y, SRCCOPY | CAPTUREBLT)
+    colour = gdi32.GetPixel(memory, 0, 0)
+    gdi32.SelectObject(memory, old)
+    gdi32.DeleteObject(bitmap)
+    gdi32.DeleteDC(memory)
+    user32.ReleaseDC(None, screen)
+    return colour & 0xFF, (colour >> 8) & 0xFF, (colour >> 16) & 0xFF
+
+
+def near_colour(got: tuple[int, int, int], want: tuple[int, int, int], slack: int = 40) -> bool:
+    return all(abs(a - b) <= slack for a, b in zip(got, want))
+
+
+def notepad_text(pad: int) -> str:
+    edit = user32.FindWindowExW(pad, None, "Edit", None)
+    buffer = ctypes.create_unicode_buffer(4000)
+    user32.SendMessageW(edit, WM_GETTEXT, 4000, ctypes.addressof(buffer))
+    return buffer.value
+
+
+def draw_windows_shown() -> list[str]:
+    """Draw mode's own windows (the bar, the drawing over the screen) that are still on the screen."""
+    found = []
+
+    def visit(hwnd, _):
+        title = ctypes.create_unicode_buffer(100)
+        user32.GetWindowTextW(hwnd, title, 100)
+        if title.value in DRAW_WINDOWS and user32.IsWindowVisible(hwnd):
+            found.append(title.value)
+        return True
+
+    user32.EnumWindows(EnumProc(visit), 0)
+    return found
 
 
 def must_be_front(hwnd: int, what: str) -> None:
@@ -512,7 +612,7 @@ def check_draw_mode() -> None:
     d = command("draw_state")
     check("Esc ends draw mode", not d["open"])
 
-    # The pen button: T-Notes steps aside and comes back; the draw shortcut toggles; the T-Notes shortcut wins
+    # The pen button: T-Notes steps aside and comes back; the draw shortcut toggles
     command("show")
     wait_for(lambda s: s["visible"], 3, "the window")
     command("draw button")
@@ -532,12 +632,128 @@ def check_draw_mode() -> None:
     winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
     d = wait_draw(lambda s: not s["open"], 3, "the draw shortcut to end draw mode")
     check("the draw shortcut ends draw mode again", True)
+
+
+def check_mouse_mode(pad: int) -> None:
+    """The draw bar's mouse button (the normal mouse for other windows, while the drawing and the bar stay) and its
+    house button, with real clicks, over the test's own Notepad. A click is only made where Windows says it lands
+    on Notepad or on the draw bar; keys only go to the window that is in front."""
+    screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    if not winkeys.focus_window(pad, 2.0):
+        raise Stop("couldn't bring Notepad to the front")
+    user32.SetWindowPos(pad, None, screen_w // 10, screen_h * 3 // 10, screen_w * 45 // 100, screen_h * 45 // 100,
+                        SWP_NOZORDER | SWP_NOACTIVATE)
+    time.sleep(0.5)
+    ex, ey, ew, eh = window_rect(user32.FindWindowExW(pad, None, "Edit", None))
+    user32.SetCursorPos(screen_w // 2, screen_h // 2)
+    time.sleep(0.2)
+    must_be_front(pad, "Notepad")
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(drawing_in_front, 5, "draw mode over Notepad")
+    window, ratio = d["window"], d["ratio"]
+    gx, gy = d["geometry"][:2]
+
+    def bar_click(name: str) -> None:
+        """A real click on a button of the draw bar, made only when the bar is what is there."""
+        d = command("draw_state")
+        bx, by, bw, bh = d["bar_buttons"][name]
+        x, y = round((gx + bx + bw / 2) * ratio), round((gy + by + bh / 2) * ratio)
+        there = root_at(x, y)
+        if not d["bar_window"] or there != d["bar_window"]:
+            raise Stop(f"the draw bar isn't where its {name} button should be (there: {describe(there)})")
+        mouse_drag([(x, y)])
+
+    def line(y: int) -> list[tuple[int, int]]:
+        return [(ex + ew // 4 + ew // 2 * i // 14, y) for i in range(15)]
+
+    line_y = ey + eh * 6 // 10
+    must_be_front(window, "draw mode")
+    winkeys.combo(ord("P"))
+    winkeys.combo(ord("4"))
+    time.sleep(0.25)
+    must_be_front(window, "draw mode")
+    mouse_drag(line(line_y))
+    d = command("draw_state")
+    check("draw mode over Notepad: a blue line on it", d["items"]["screen"] == ["pen"] and d["colour"] == "blue",
+          f"{d['items']} {d['colour']}")
+
+    bar_click("mouse")
+    d = wait_draw(lambda s: s["mouse"] and s["ink"] and not s["visible"], 3, "mouse mode")
+    check("the mouse button: the drawing window goes away; the drawing and the bar stay",
+          d["bar_shown"] and d["items"]["screen"] == ["pen"], str(d["items"]))
+    time.sleep(0.4)
+    on_line, beside = screen_pixel(ex + ew // 2, line_y), screen_pixel(ex + ew // 2, line_y + eh // 8)
+    check("... the line still shows over the real screen, and Notepad shows around it",
+          near_colour(on_line, BLUE) and near_colour(beside, (255, 255, 255)), f"line {on_line}, beside {beside}")
+    x, y = ex + ew // 3, ey + eh // 5
+    there = root_at(x, y)
+    check("Windows sees Notepad under the drawing: the drawing lets the mouse through", there == pad, describe(there))
+    if there != pad:
+        raise Stop("something other than Notepad is there, so no click was made")
+    mouse_drag([(x, y)])
+    time.sleep(0.4)
+    check("a real click there goes to Notepad, which comes to the front", winkeys.foreground() == pad,
+          describe(winkeys.foreground()))
+    must_be_front(pad, "Notepad")
+    type_text("mouse mode")
+    time.sleep(0.3)
+    d = command("draw_state")
+    check("... typing goes to Notepad too, and the drawing and the bar stay",
+          "mouse mode" in notepad_text(pad) and d["mouse"] and d["ink"] and d["bar_shown"],
+          repr(notepad_text(pad)[:40]))
+
+    bar_click("pen")
+    d = wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "the pen button to draw again")
+    check("a pen on the bar: drawing again, in front, with the old drawing",
+          d["tool"] == "pen" and d["items"]["screen"] == ["pen"] and not d["ink"] and d["bar_shown"],
+          f"{d['tool']} {d['items']}")
+    must_be_front(window, "draw mode")
+    mouse_drag(line(line_y + eh // 8))
+    d = command("draw_state")
+    check("... and the mouse draws again", d["items"]["screen"] == ["pen", "pen"], str(d["items"]))
+
+    bar_click("home")
+    wait_for(in_front, 5, "T-Notes from the house button")
+    d = command("draw_state")
+    check("the house button opens T-Notes in front; the drawing and the bar stay, with the normal mouse",
+          d["open"] and d["mouse"] and d["ink"] and d["bar_shown"] and d["items"]["screen"] == ["pen", "pen"],
+          f"{d['open']} {d.get('mouse')} {d.get('items')}")
+    command("draw button")
+    d = wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "T-Notes' pen button to draw again")
+    state = command("state")
+    check("T-Notes' pen button then: T-Notes steps aside and the drawing goes on",
+          not state["visible"] and d["items"]["screen"] == ["pen", "pen"], str(d["items"]))
+    must_be_front(window, "draw mode")
+    winkeys.combo(VK_ESCAPE)
+    wait_for(lambda s: s["visible"] and not s["drawing"], 5, "T-Notes to come back")
+    check("... Esc ends draw mode and T-Notes comes back", not draw_windows_shown(), str(draw_windows_shown()))
+    command("hide")
+    time.sleep(0.4)
+
+    # The shortcuts: the T-Notes one opens T-Notes and keeps the drawing; the draw one draws again
     winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
     d = wait_draw(drawing_in_front, 5, "draw mode")
+    window = d["window"]
     winkeys.combo(VK_F11, winkeys.VK_CONTROL, winkeys.VK_MENU)
-    state = wait_for(lambda s: s["visible"] and not s["drawing"], 5, "T-Notes over draw mode")
-    check("the T-Notes shortcut while drawing ends draw mode and opens T-Notes", True)
-    command("hide")
+    state = wait_for(in_front, 5, "the T-Notes shortcut to open T-Notes over the drawing")
+    d = command("draw_state")
+    check("the T-Notes shortcut while drawing opens T-Notes in front, and the drawing stays (mouse mode)",
+          d["open"] and d["mouse"] and d["ink"] and d["bar_shown"], f"{d['open']} {d.get('mouse')}")
+    must_be_front(state["window"], "T-Notes")
+    winkeys.combo(VK_F11, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    wait_for(lambda s: not s["visible"], 3, "the T-Notes shortcut to hide T-Notes")
+    d = command("draw_state")
+    check("... the T-Notes shortcut hides it again, and the drawing stays", d["open"] and d["mouse"])
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "the draw shortcut to draw again")
+    check("the draw shortcut in mouse mode draws again, in front", True)
+    bar_click("mouse")
+    wait_draw(lambda s: s["mouse"] and s["ink"], 3, "mouse mode")
+    bar_click("close")
+    wait_draw(lambda s: not s["open"], 3, "the close button to end draw mode")
+    time.sleep(0.3)
+    check("the close button ends draw mode from mouse mode too: the drawing and the bar go",
+          not draw_windows_shown(), str(draw_windows_shown()))
 
 
 def start(*extra: str) -> subprocess.Popen:
@@ -722,10 +938,48 @@ def main() -> int:
         command("type_note Shopping list: milk, bread")       # one line: each command is one line
         state = command("state")
         check("a note saves itself", "Shopping list: milk, bread" in state["notes"], json.dumps(state["notes"]))
+
+        # The note's text size, as in Notepad: Ctrl + the real mouse wheel, Ctrl + plus / minus, Ctrl+0
+        x, y, width, height = state["note_editor"]
+        x, y = x + width // 2, y + height // 2
+        if root_at(x, y) != state["window"]:
+            raise Stop(f"the note isn't where it should be, so no click was made (there: {describe(root_at(x, y))})")
+        mouse_drag([(x, y)])                                  # into the note, which brings T-Notes to the front
+        state = wait_for(in_front, 3, "T-Notes in front")
+        check("a note starts at 100 %, without a zoom label", state["note_zoom"] == 100 and state["zoom_label"] == ""
+              and state["note_size"] == 11, f"{state['note_zoom']} {state['note_size']} {state['zoom_label']!r}")
+        must_be_front(window, "T-Notes")
+        ctrl_wheel(1)
+        state = command("state")
+        check("Ctrl + the mouse wheel up makes the note's text bigger, and says how big",
+              state["note_zoom"] == 110 and state["note_size"] == 12.1 and state["zoom_label"] == "‎110%",
+              f"{state['note_zoom']} {state['note_size']} {state['zoom_label']!r}")
+        must_be_front(window, "T-Notes")
+        ctrl_wheel(-3)
+        state = command("state")
+        check("Ctrl + the mouse wheel down makes it smaller", state["note_zoom"] == 80 and state["note_size"] == 8.8
+              and state["zoom_label"] == "‎80%", f"{state['note_zoom']} {state['note_size']}")
+        must_be_front(window, "T-Notes")
+        winkeys.combo(ord("0"), winkeys.VK_CONTROL)
+        time.sleep(0.3)
+        state = command("state")
+        check("Ctrl+0 brings it back to 100 %, and the label goes",
+              state["note_zoom"] == 100 and state["note_size"] == 11 and state["zoom_label"] == "",
+              f"{state['note_zoom']} {state['zoom_label']!r}")
+        must_be_front(window, "T-Notes")
+        winkeys.combo(VK_OEM_PLUS, winkeys.VK_CONTROL)
+        winkeys.combo(VK_OEM_PLUS, winkeys.VK_CONTROL)
+        winkeys.combo(VK_OEM_MINUS, winkeys.VK_CONTROL)
+        time.sleep(0.3)
+        state = command("state")
+        check("Ctrl + plus and Ctrl + minus work too", state["note_zoom"] == 110, str(state["note_zoom"]))
+        check("... and the note's text is as it was", "Shopping list: milk, bread" in state["notes"])
+        command(f"grab {OUT / 'note-zoom.png'}")
         command("hide")
 
-        # 5. Draw mode, with the real mouse and keyboard
+        # 5. Draw mode, with the real mouse and keyboard; its mouse and house buttons over Notepad
         check_draw_mode()
+        check_mouse_mode(pad)
 
         # 6. A second start shows the first window; after a restart everything is still there
         second = start()
@@ -745,6 +999,8 @@ def main() -> int:
               len(state["tasks"]) == 2 and "Shopping list: milk, bread" in state["notes"]
               and "Test command" in state["codes"],
               json.dumps({key: state[key] for key in ("tasks", "notes", "codes")}, ensure_ascii=False))
+        check("the note's text size is kept too", state["note_zoom"] == 110 and state["note_size"] == 12.1,
+              f"{state['note_zoom']} {state['note_size']}")
     except Stop as problem:
         check("test run", False, str(problem))
     finally:
