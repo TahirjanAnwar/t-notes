@@ -1,10 +1,13 @@
 """Checks draw mode (draw.py) without touching the real screen: a hidden draw window on a made-up screen, worked
 with made-up mouse and key events. It checks the tools, undo and redo, the eraser, the boards, the laser, pasting,
-moving, resizing and deleting pictures, copy, save, the area (copy or save one part), the mouse button (the
+moving, resizing and deleting pictures, copy, save (PNG, JPG or the smaller one: the save button's right-click
+menu), the area (copy or save one part), the mouse button (the
 drawing and the bar stay over the screen; drawing again pictures the screen anew), the house button, recording a
 video and a GIF (3, 2, 1, the stop button and its time, the bar kept out of the recording, Esc, closing; the frames
-come from made-up pictures, never from the real screen) and what is remembered for next time. It also leaves
-pictures of the tool bar and the area (English and Uyghur) and of a drawing in test-output\\draw, to look at.
+come from made-up pictures, never from the real screen; each leaves a little picture for Quick view) and what is
+remembered for next time. It also leaves pictures of the tool bar and the area (English and Uyghur) and of a drawing
+in test-output\\draw, to look at. Its copies are marked private (a real T-Notes doesn't keep them), and the clipboard
+is put back as it was at the end.
 
     .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR]
 """
@@ -22,12 +25,13 @@ sys.path.insert(0, str(ROOT))
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "test-output" / "draw").resolve()
 os.environ["T_NOTES_HOME"] = str(OUT / "home")       # tnotes is only imported for its look and texts
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, QUrl, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, QTimer, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import (QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QImage,  # noqa: E402
                            QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QWheelEvent)
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import draw  # noqa: E402
+import pictures  # noqa: E402
 import record  # noqa: E402
 import tnotes  # noqa: E402
 
@@ -70,6 +74,7 @@ class Host:
         self.seen.fill(QColor("#000000"))
         self.files: list[tuple[str, str]] = []                    # recordings saved
         self.failures: list[str] = []
+        self.copies: list[QImage] = []                            # what Copy gave T-Notes (for Quick view)
         self._recorder: record.Recorder | None = None
 
     def screen_picture(self, window) -> QImage:
@@ -106,6 +111,18 @@ class Host:
     def videos_folder(self) -> Path:
         return OUT / "videos"
 
+    def save_picture(self, image: QImage) -> Path:
+        """As T-Notes does: PNG, JPG or the smaller one, as the picture type setting says."""
+        kind = self.settings.get("picture_type") or "png"
+        return pictures.save(image, self.pictures_folder(), time.strftime("T-Notes %Y-%m-%d %H.%M.%S"), kind)
+
+    def copy_picture(self, image: QImage) -> None:
+        mime = QMimeData()
+        mime.setImageData(image)
+        tnotes.mark_private(mime)
+        QGuiApplication.clipboard().setMimeData(mime)
+        self.copies.append(image)
+
     def recorder(self) -> record.Recorder:
         """A real recorder, but its frames are self.seen (the real screen is never read)."""
         if self._recorder is None:
@@ -122,6 +139,26 @@ class Host:
                                  Qt.TransformationMode.SmoothTransformation)
         image = image.convertToFormat(QImage.Format.Format_RGB32)   # (kept in a name: its pixels are read next)
         return bytes(image.constBits())
+
+
+def put_on_clipboard(text: str = "", image: QImage | None = None) -> None:
+    """The test's own copies, marked private: a real T-Notes (and Win+V history) doesn't keep them."""
+    mime = QMimeData()
+    if image is not None:
+        mime.setImageData(image)
+    else:
+        mime.setText(text)
+    tnotes.mark_private(mime)
+    QGuiApplication.clipboard().setMimeData(mime)
+
+
+def clipboard_copy() -> QMimeData:
+    """What is on the clipboard now, to put it back at the end."""
+    mime, copy = QGuiApplication.clipboard().mimeData(), QMimeData()
+    if mime is not None:
+        for name in mime.formats():
+            copy.setData(name, mime.data(name))
+    return copy
 
 
 def desktop() -> QImage:
@@ -223,6 +260,14 @@ def main() -> int:
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
     app = QApplication(sys.argv)
+    original_clipboard = clipboard_copy()
+    try:
+        return checks(app)
+    finally:
+        QGuiApplication.clipboard().setMimeData(original_clipboard)
+
+
+def checks(app: QApplication) -> int:
     tnotes.apply_palette(app)
     app.setStyleSheet(tnotes.STYLE)
     host = Host("en")
@@ -330,7 +375,7 @@ def main() -> int:
     # pictures
     picture = QImage(400, 300, QImage.Format.Format_RGB32)
     picture.fill(QColor("#2d7d46"))
-    QGuiApplication.clipboard().setImage(picture)
+    put_on_clipboard(image=picture)
     settle(app)
     key(w, Qt.Key.Key_V, "", ctrl)
     state = w.state()
@@ -364,7 +409,7 @@ def main() -> int:
                                          Qt.KeyboardModifier.NoModifier))
     check("a picture file dropped on it lands where it was dropped",
           w.state()["pictures"][-1] == [100.0, 100.0, 400.0, 300.0], str(w.state()["pictures"]))
-    QGuiApplication.clipboard().setText("just text")
+    put_on_clipboard("just text")
     settle(app)
     key(w, Qt.Key.Key_V, "", ctrl)
     check("Ctrl+V with no picture says so", "no picture" in w.state()["toast"], w.state()["toast"])
@@ -381,6 +426,48 @@ def main() -> int:
           len(saved) == 1 and Path(saved[0]).parent == OUT / "saved" and QImage(saved[0]).size() == copied.size(),
           str(saved))
     check("... and says where", "Saved" in w.state()["toast"], w.state()["toast"])
+    check("Copy also gives the picture to T-Notes, for Quick view",
+          len(host.copies) == 1 and host.copies[0].size() == copied.size(), str(len(host.copies)))
+
+    # the picture type: the save button's right-click menu
+    check("the save button's tip says it saves a PNG, and that right-click changes it",
+          "PNG" in w.state()["save_tip"] and "Right-click" in w.state()["save_tip"], w.state()["save_tip"])
+    seen: dict = {}
+
+    def pick(index: int) -> None:
+        seen["menu"] = w.state()["type_menu"]
+        w.type_menu.actions()[index].trigger()
+        w.type_menu.close()
+
+    QTimer.singleShot(150, lambda: pick(1))
+    w.bar.save.customContextMenuRequested.emit(QPoint(5, 5))            # what a right-click does
+    check("right-click on the save button offers PNG, JPG and the smaller one (PNG ticked)",
+          [text.split(" ")[0] for text, _ in seen.get("menu", [])] == ["PNG", "JPG", "Smallest"]
+          and [on for _, on in seen["menu"]] == [True, False, False], str(seen.get("menu")))
+    check("choosing JPG says so, and the tip shows it",
+          host.settings.get("picture_type") == "jpg" and "JPG" in w.state()["toast"]
+          and "JPG" in w.state()["save_tip"], f"{host.settings.get('picture_type')} {w.state()['toast']!r}")
+    key(w, Qt.Key.Key_S, "", ctrl)
+    saved = w.state()["saved"]
+    jpg = QImage(saved[-1]) if saved else QImage()
+    check("Ctrl+S now saves a JPG of the same size", len(saved) == 2 and saved[-1].endswith(".jpg")
+          and jpg.size() == copied.size(), str(saved))
+    page = copied.convertToFormat(QImage.Format.Format_RGB32)
+    worst = max(max(abs(page.pixelColor(x, y).red() - jpg.pixelColor(x, y).red()),
+                    abs(page.pixelColor(x, y).green() - jpg.pixelColor(x, y).green()),
+                    abs(page.pixelColor(x, y).blue() - jpg.pixelColor(x, y).blue()))
+                for x in range(0, W, 37) for y in range(0, H, 41))
+    check("... which looks the same (no colour more than 48 steps off where it was checked)", worst <= 48, str(worst))
+    QTimer.singleShot(150, lambda: pick(2))
+    w.crop_bar.save.customContextMenuRequested.emit(QPoint(5, 5))      # the area's save button has it too
+    key(w, Qt.Key.Key_S, "", ctrl)
+    saved = w.state()["saved"]
+    png, jpg = len(pictures.png_bytes(copied)), len(pictures.jpg_bytes(copied))
+    want = ".png" if png <= jpg else ".jpg"
+    check("with Smallest it saves whichever file is smaller", host.settings.get("picture_type") == "smallest"
+          and len(saved) == 3 and saved[-1].endswith(want), f"PNG {png} JPG {jpg}: {saved[-1:]}")
+    host.settings.set("picture_type", "png")
+    w.set_picture_type("png")
 
     # the area: copy or save only one part
     full = w.picture()
@@ -412,8 +499,8 @@ def main() -> int:
           f"{copied.pixelColor(100, 100).name()} / {full.pixelColor(400, 300).name()}")
     key(w, Qt.Key.Key_S, "", ctrl)
     saved = w.state()["saved"]
-    check("Ctrl+S saves only the area", len(saved) == 2 and QImage(saved[-1]).size() == copied.size(), str(saved))
-    QGuiApplication.clipboard().setText("just text")
+    check("Ctrl+S saves only the area", len(saved) == 4 and QImage(saved[-1]).size() == copied.size(), str(saved))
+    put_on_clipboard("just text")
     settle(app)
     w.crop_bar.copy.click()
     settle(app)
@@ -588,7 +675,7 @@ def main() -> int:
     key(w, Qt.Key.Key_W, "w")
     w.bar.mouse.click()
     settle(app)
-    QGuiApplication.clipboard().setText("just text")
+    put_on_clipboard("just text")
     settle(app)
     w.bar.copy.click()
     settle(app, 0.4)
@@ -690,6 +777,10 @@ def main() -> int:
     check("Esc stops the recording; the video is saved in the videos folder (and T-Notes is told)",
           bool(host.files) and host.files[-1][1] == "video" and path.parent == OUT / "videos"
           and path.suffix == ".mp4" and path.exists() and path.stat().st_size > 500, f"{host.files} {host.failures}")
+    thumb = QImage.fromData(rec.thumb)
+    check("... and leaves a little picture of its last frame, for Quick view",
+          not thumb.isNull() and thumb.width() <= pictures.THUMB.width() and thumb.height() <= pictures.THUMB.height()
+          and abs(thumb.width() / thumb.height() - 400 / 300) < 0.05, f"{thumb.width()} x {thumb.height()}")
     check("... the bar is as before (tips too, not kept out of recordings); the area has its bar again",
           state["recording"] == "" and state["rec_buttons"]["record"] == ["", True, False]
           and state["rec_buttons"]["gif"][1] and state["tips"] and not state["bar_kept_out"]
@@ -785,7 +876,8 @@ def main() -> int:
                       "draw_save", "draw_close", "draw_hint", "draw_grip", "draw_copied", "draw_saved",
                       "draw_save_failed", "draw_no_picture", "draw_crop_hint", "draw_crop_clear", "draw_mouse",
                       "draw_mouse_hint", "draw_home", "draw_record", "draw_gif", "draw_rec_cancel", "rec_saved_video",
-                      "rec_saved_gif", "rec_failed", "rec_no_media"]
+                      "rec_saved_gif", "rec_failed", "rec_no_media", "draw_save_type", "picture_type_now"]
+                   + [f"picture_{kind}{end}" for kind in pictures.TYPES for end in ("", "_short")]
                    if name not in tnotes.load_locales().get(lang, {})]
         check(f"every draw mode text is there in {lang}", not missing, ", ".join(missing))
         w.finish()

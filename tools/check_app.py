@@ -21,6 +21,17 @@ It works them with real keystrokes and checks that:
     strictly inside the test's own Notepad while typing there (the typing and the drawing are in it, the bar and the
     red frame around the area are not). Only draw mode's own board and that Notepad are ever recorded: the area is
     used only when Windows says Notepad is what shows at its corners and middle.
+  - Quick view: draw mode's saved and copied pictures and both recordings are in it, with little pictures; real
+    clicks on a row's copy button (a video as a file; a picture as a file and a picture) and delete button (into the
+    Recycle Bin); the ⋯ menu's picture type (draw mode then saves a JPG); how copies are read (files from Explorer
+    are neither text nor picture; with private copies, so it runs always); a picture copied anywhere lands in it once,
+    copied files don't land in the Clipboard list (both only when the real T-Notes isn't running); Clean all asks,
+    then moves everything to the Recycle Bin. The test's files are taken out of the Recycle Bin again at the end
+    (only files that came from the test folder).
+  - the panels: the ⋯ menu's Codes, Panels and Workspace; Codes as a window of its own that hides and comes back
+    with T-Notes; real clicks on its put-back and close buttons; the Clipboard dragged by its title (the real mouse)
+    onto Notes makes tabs; a workspace saved with its dialog (real keys), Default, and the workspace again; while
+    searching, a real click on the button for the closed Codes opens it; after a restart the layout is still there.
 It waits until nobody has touched the keyboard or mouse for a few seconds and stops at once if the window it is
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
 or picture) and never touches the real T-Notes data or the start-with-Windows list.
@@ -87,7 +98,7 @@ kernel32.GlobalSize.restype = ctypes.c_size_t
 kernel32.GetTickCount.restype = wintypes.DWORD
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-CF_UNICODETEXT, CF_DIB = 13, 8
+CF_UNICODETEXT, CF_DIB, CF_HDROP = 13, 8, 15
 INPUT_MOUSE = 0
 MOUSE_MOVE, MOUSE_ABSOLUTE, MOUSE_VIRTUALDESK = 0x0001, 0x8000, 0x4000
 MOUSE_BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010)}     # down, up
@@ -348,17 +359,18 @@ def set_clipboard(text: str, private: bool = False) -> None:
         user32.CloseClipboard()
 
 
-def set_clipboard_picture(width: int, height: int) -> None:
-    """A green test picture on the clipboard, the way Win+Shift+S puts a screenshot there (a DIB). It is kept out
-    of the Win+V history."""
+def set_clipboard_picture(width: int, height: int, private: bool = True) -> None:
+    """A green test picture on the clipboard, the way Win+Shift+S puts a screenshot there (a DIB). Unless private is
+    False it is kept out of the Win+V history (and so out of T-Notes' Quick view)."""
     header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 32, 0, width * height * 4, 2835, 2835, 0, 0)
     pixels = bytes((0x46, 0x7D, 0x2D, 0xFF)) * (width * height)
     open_clipboard()
     try:
         user32.EmptyClipboard()
         user32.SetClipboardData(CF_DIB, global_copy(header + pixels))
-        user32.SetClipboardData(user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory"),
-                                global_copy(b"\0\0\0\0"))
+        if private:
+            user32.SetClipboardData(user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory"),
+                                    global_copy(b"\0\0\0\0"))
     finally:
         user32.CloseClipboard()
 
@@ -1013,6 +1025,292 @@ def check_recording(pad: int) -> None:
     time.sleep(0.3)
 
 
+def set_clipboard_files(paths: list[Path]) -> None:
+    """Files on the clipboard, the way Explorer's Copy puts them there (CF_HDROP), marked private."""
+    names = "".join(str(path) + "\0" for path in paths) + "\0"
+    data = struct.pack("<IiiII", 20, 0, 0, 0, 1) + names.encode("utf-16-le")      # DROPFILES, then the names
+    open_clipboard()
+    try:
+        user32.EmptyClipboard()
+        user32.SetClipboardData(CF_HDROP, global_copy(data))
+        user32.SetClipboardData(user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory"),
+                                global_copy(b"\0\0\0\0"))
+    finally:
+        user32.CloseClipboard()
+
+
+def recycle_bin_original(info: Path) -> str:
+    """Where a file in the Recycle Bin came from, as its $I record says."""
+    data = info.read_bytes()
+    if struct.unpack_from("<q", data, 0)[0] == 2:
+        length = struct.unpack_from("<i", data, 24)[0]
+        return data[28:28 + length * 2].decode("utf-16-le", "replace").rstrip("\0")
+    return data[24:24 + 520].decode("utf-16-le", "replace").split("\0")[0]
+
+
+def clear_from_recycle_bin(places: list[str]) -> int:
+    """Takes the test's own files out of the Recycle Bin again: only those whose $I record says they came from the
+    test folder. Returns how many."""
+    home = os.path.normcase(str(HOME)) + os.sep
+    removed = 0
+    for place in places:
+        content = Path(place)
+        if not content.name.startswith("$R") or "$recycle.bin" not in str(content).lower():
+            continue
+        info = content.with_name("$I" + content.name[2:])
+        try:
+            if not os.path.normcase(recycle_bin_original(info)).startswith(home):
+                continue
+            if content.is_dir():
+                shutil.rmtree(content)
+            else:
+                content.unlink()
+            info.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def click_at(box: list[int], window: int, what: str) -> None:
+    """A real click in the middle of box (screen pixels), made only when Windows says window is what is there."""
+    x, y = box[0] + box[2] // 2, box[1] + box[3] // 2
+    if root_at(x, y) != window:
+        raise Stop(f"{what} isn't where it should be, so no click was made (there: {describe(root_at(x, y))})")
+    mouse_drag([(x, y)])
+
+
+def slow_drag(start: tuple[int, int], end: tuple[int, int], steps: int = 30, hold: float = 0.7) -> None:
+    """A slow drag with the left button that holds still at the end for a moment before letting go: a panel shows
+    where it will land only then."""
+    down, up = MOUSE_BUTTONS["left"]
+    mouse(MOUSE_MOVE, *start)
+    time.sleep(0.15)
+    mouse(down)
+    try:
+        for i in range(1, steps + 1):
+            time.sleep(0.025)
+            mouse(MOUSE_MOVE, round(start[0] + (end[0] - start[0]) * i / steps),
+                  round(start[1] + (end[1] - start[1]) * i / steps))
+        time.sleep(hold)
+        mouse(MOUSE_MOVE, end[0] + 2, end[1] + 1)
+        time.sleep(0.4)
+    finally:
+        mouse(up)
+    time.sleep(0.6)
+
+
+def check_quick_view(real_running: bool) -> list[str]:
+    """Quick view with the real mouse (see the top of this file). Returns where its files went in the Recycle Bin,
+    so the end of the test takes them out again."""
+    command("show")
+    state = wait_for(in_front, 5, "T-Notes in front")
+    window = state["window"]
+    q = command("quick")
+    shots = q["shots"]
+    check("Quick view has draw mode's saved and copied pictures and both recordings, each with a little picture",
+          sorted(shot[2] for shot in shots) == ["copied"] * 3 + ["recorded"] * 2 + ["saved"] * 2
+          and {shot[1] for shot in shots} == {"picture", "video", "gif"} and all(shot[6] > 300 for shot in shots),
+          json.dumps([[Path(s[0]).name, s[1], s[2], s[6]] for s in shots]))
+    check("... newest first (the video), saying what each is",
+          shots[0][1] == "video" and q["rows"][0][0].startswith("Video") and "MP4" in q["rows"][0][1],
+          json.dumps(q["rows"][:2]))
+    check("... the copied ones kept in the test copy's quick folder",
+          all(Path(shot[0]).parent == HOME / "quick" for shot in shots if shot[2] == "copied"))
+    command(f"grab {OUT / 'quick-view.png'}")
+
+    # Its copy button: a video as a file; a picture as a file and as a picture
+    must_be_front(window, "T-Notes")
+    set_clipboard("before the copy button", private=True)
+    click_at(q["boxes"][0]["copy"], window, "the video's copy button")
+    q = wait_command("quick", lambda q: q["clipboard"], 3, "the copied video")
+    check("a real click on a video's copy button puts the file on the clipboard",
+          [os.path.normcase(p) for p in q["clipboard"]] == [os.path.normcase(shots[0][0])], str(q["clipboard"]))
+    index = next(i for i, shot in enumerate(shots) if shot[2] == "saved")
+    must_be_front(window, "T-Notes")
+    click_at(q["boxes"][index]["copy"], window, "a picture's copy button")
+    q = wait_command("quick", lambda q: q["clipboard_image"][0] > 0, 3, "the copied picture")
+    check("... and a picture's copy button the file and the picture itself",
+          q["clipboard_image"] == shots[index][3:5] and len(q["clipboard"]) == 1, f"{q['clipboard_image']}")
+
+    # Its delete button: into the Recycle Bin
+    index = next(i for i, shot in enumerate(shots) if shot[1] == "gif")
+    gif = Path(shots[index][0])
+    must_be_front(window, "T-Notes")
+    click_at(q["boxes"][index]["delete"], window, "the GIF's delete button")
+    q = wait_command("quick", lambda q: len(q["shots"]) == len(shots) - 1, 3, "the GIF to leave Quick view")
+    check("a real click on delete moves the file to the Recycle Bin, and the row goes",
+          not gif.exists() and len(q["trashed"]) == 1 and Path(q["trashed"][0]).exists()
+          and "$recycle.bin" in q["trashed"][0].lower(), f"{gif.exists()} {q['trashed']}")
+
+    # The picture type from the ⋯ menu; draw mode then saves a JPG (on the white board)
+    command("menu_do Picture type>JPG – small file, same look")
+    q = wait_command("quick", lambda q: q["picture_type"] == "jpg", 3, "the picture type")
+    check("the ⋯ menu's picture type switches to JPG", True)
+    command("hide")
+    time.sleep(0.4)
+    screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    user32.SetCursorPos(screen_w // 2, screen_h // 2)
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(drawing_in_front, 5, "draw mode")
+    must_be_front(d["window"], "draw mode")
+    winkeys.combo(ord("W"))
+    time.sleep(0.3)
+    check("the save button's tip says JPG", "JPG" in command("draw_state")["save_tip"])
+    must_be_front(d["window"], "draw mode")
+    winkeys.combo(ord("S"), winkeys.VK_CONTROL)
+    d = wait_draw(lambda s: s["saved"], 3, "the saved picture")
+    saved = Path(d["saved"][0])
+    check("draw mode now saves a JPG", saved.suffix == ".jpg" and saved.read_bytes()[:3] == b"\xff\xd8\xff",
+          saved.name)
+    must_be_front(d["window"], "draw mode")
+    winkeys.combo(VK_ESCAPE)
+    wait_draw(lambda s: not s["open"], 3, "draw mode to end")
+    q = command("quick")
+    check("... and it shows in Quick view", os.path.normcase(q["shots"][0][0]) == os.path.normcase(str(saved)))
+
+    # How T-Notes reads a copy, with copies marked private (so a real T-Notes doesn't keep them): files as
+    # Explorer copies them are neither text nor picture, a screenshot is a picture, a text is text
+    for what, put, want in (("files copied in Explorer", lambda: set_clipboard_files([saved]), ""),
+                            ("a copied screenshot", lambda: set_clipboard_picture(64, 48), "picture"),
+                            ("a copied text", lambda: set_clipboard("a copied text", private=True), "text")):
+        put()
+        time.sleep(0.3)
+        reply = command("clipboard_kind")
+        check(f"T-Notes reads {what} as {want or 'neither text nor a picture'}", reply["kind"] == want
+              and reply["private"], json.dumps(reply))
+
+    # Pictures copied anywhere (only when the real T-Notes isn't running: it would keep them too)
+    if real_running:
+        print("SKIP  a picture copied anywhere (the real T-Notes is running)", flush=True)
+    else:
+        count = len(q["shots"])
+        set_clipboard_picture(300, 200, private=False)
+        q = wait_command("quick", lambda q: len(q["shots"]) == count + 1, 3, "the copied picture in Quick view")
+        check("a picture copied anywhere (like Win+Shift+S) lands in Quick view, as the picture type says",
+              q["shots"][0][2] == "clipboard" and q["shots"][0][3:5] == [300, 200]
+              and q["shots"][0][0].endswith(".jpg") and q["rows"][0][0].startswith("Copied picture"),
+              json.dumps(q["shots"][0][:5]))
+        set_clipboard("something else", private=True)
+        time.sleep(0.4)
+        set_clipboard_picture(300, 200, private=False)
+        time.sleep(0.8)
+        check("... the same picture copied again is kept once", len(command("quick")["shots"]) == count + 1)
+        set_clipboard_files([saved])
+        time.sleep(0.8)
+        state = command("state")
+        check("copied files are not added to the Clipboard list as text",
+              not any("file:" in clip for clip in state["clips"]), json.dumps(state["clips"][:3]))
+    command("picture_type png")
+
+    # Clean all: everything to the Recycle Bin, after a question
+    command("show")
+    wait_for(in_front, 5, "T-Notes in front")
+    q = command("quick")
+    files = [Path(shot[0]) for shot in q["shots"]]
+    command("quick_do clear")
+    wait_for(lambda s: s["dialogs"], 3, "Clean all's question")
+    command("accept_dialogs")
+    q = wait_command("quick", lambda q: not q["shots"], 10, "Quick view to be empty")
+    check("Clean all asks first, then moves every file to the Recycle Bin",
+          not any(path.exists() for path in files) and len(q["trashed"]) == len(files) + 1,
+          f"{len(files)} files, {len(q['trashed'])} in the Recycle Bin")
+    check("... and Quick view says it is empty", q["rows"] == [] and q["clear"] is None)
+    return q["trashed"]
+
+
+def check_panels() -> None:
+    """The panels and workspaces with the real mouse (see the top of this file)."""
+    command("show")
+    state = wait_for(in_front, 5, "T-Notes in front")
+    window = state["window"]
+    menu = command("menu")["menu"]
+    names = [item["text"] for item in menu]
+    check("the ⋯ menu has Codes, Panels, Workspace and Picture type",
+          all(name in names for name in ("Codes", "Panels", "Workspace", "Picture type")), ", ".join(names))
+    listed = next(item for item in menu if item["text"] == "Panels")["menu"]
+    check("... Panels lists all five, Codes closed",
+          [[item["text"], item["checked"]] for item in listed] == [["Today", True], ["Notes", True],
+                                                                   ["Quick view", True], ["Clipboard", True],
+                                                                   ["Codes", False]], json.dumps(listed))
+    p = command("panels")["panels"]
+    check("at first Today and Notes are on the left, Quick view and Clipboard on the right",
+          [p[n]["area"] for n in ("today", "notes", "quick", "clips")] == ["LeftDockWidgetArea"] * 2
+          + ["RightDockWidgetArea"] * 2 and not p["codes"]["open"], str([p[n]["area"] for n in p]))
+
+    # Codes from the menu: a window of its own, which hides and comes back with T-Notes
+    command("menu_do Codes")
+    p = wait_command("panels", lambda p: p["panels"]["codes"]["window"], 3, "Codes to open")["panels"]
+    check("the menu's Codes opens it as a window of its own", p["codes"]["floating"] and p["codes"]["visible"])
+    codes = p["codes"]["window"]
+    command("hide")
+    wait_for(lambda s: not s["visible"], 3, "T-Notes to hide")
+    p = command("panels")["panels"]
+    check("... it hides with T-Notes", not p["codes"]["visible"] and p["codes"]["open"])
+    command("show")
+    p = wait_command("panels", lambda p: p["panels"]["codes"]["visible"], 3, "Codes to come back")["panels"]
+    check("... and comes back with it", p["codes"]["floating"])
+    time.sleep(0.3)
+    click_at(p["codes"]["float_button"], codes, "the Codes window's put-back button")
+    p = wait_command("panels", lambda p: not p["panels"]["codes"]["floating"], 3, "Codes to go back")["panels"]
+    check("a real click on its put-back button puts it into the window", p["codes"]["visible"]
+          and p["codes"]["area"] != "NoDockWidgetArea", p["codes"]["area"])
+
+    # The close button, and the ⋯ menu opens it again
+    winkeys.focus_window(window, 1.0)
+    must_be_front(window, "T-Notes")
+    click_at(p["codes"]["close_button"], window, "Codes' close button")
+    p = wait_command("panels", lambda p: not p["panels"]["codes"]["open"], 3, "Codes to close")["panels"]
+    check("a real click on a panel's close button closes it", True)
+
+    # A panel dragged by its title onto another: they share the place, as tabs
+    must_be_front(window, "T-Notes")
+    title, target = p["clips"]["title"], p["notes"]["box"]
+    start = (title[0] + title[2] // 2, title[1] + title[3] // 2)
+    end = (target[0] + target[2] // 2, target[1] + target[3] // 2)
+    if root_at(*start) != window or root_at(*end) != window:
+        raise Stop("the Clipboard's title or the Notes panel isn't where it should be, so no drag was made")
+    slow_drag(start, end)
+    p = wait_command("panels", lambda p: p["panels"]["clips"]["tabs"], 3, "the panels to become tabs")["panels"]
+    check("dragging a panel's title onto another panel (the real mouse) makes them tabs",
+          p["clips"]["tabs"] == ["panel-notes"] and p["clips"]["area"] == "LeftDockWidgetArea",
+          f"{p['clips']['tabs']} {p['clips']['area']}")
+    command(f"grab {OUT / 'panels-tabs.png'}")
+
+    # A workspace: saved with its dialog (real keys), the default again, then the workspace again
+    command("workspace dialog")
+    state = wait_for(lambda s: s["dialogs"], 3, "the workspace dialog")
+    time.sleep(0.4)
+    dialog = winkeys.foreground()
+    if winkeys.window_pid(dialog) != state["pid"]:
+        raise Stop(f"the workspace dialog isn't in front, so no keys were sent (in front: {describe(dialog)})")
+    winkeys.combo(ord("A"), winkeys.VK_CONTROL)
+    type_text("Editing")
+    winkeys.combo(VK_RETURN)
+    p = wait_command("panels", lambda p: "Editing" in p["workspaces"], 3, "the saved workspace")
+    check("Save as a new workspace: its dialog saves the layout under the typed name", p["workspace"] == "Editing")
+    command("menu_do Workspace>Default")
+    p = wait_command("panels", lambda p: not p["panels"]["clips"]["tabs"], 3, "the default layout")
+    check("the menu's Default puts the panels back as at first",
+          p["panels"]["clips"]["area"] == "RightDockWidgetArea" and p["workspace"] == "", p["panels"]["clips"]["area"])
+    command("menu_do Workspace>Editing")
+    p = wait_command("panels", lambda p: p["panels"]["clips"]["tabs"], 3, "the workspace again")
+    check("... and the saved workspace brings its layout back", p["panels"]["clips"]["tabs"] == ["panel-notes"]
+          and p["workspace"] == "Editing")
+
+    # While searching, a button for a closed panel that has matches (Codes is closed)
+    command("search git")
+    p = wait_command("panels", lambda p: p["found"], 3, "the search button")
+    check("searching shows a button for the closed Codes when it has matches", p["found"] == ["Codes: 1 found"],
+          str(p["found"]))
+    must_be_front(window, "T-Notes")
+    click_at(p["found_boxes"][0], window, "the search button")
+    p = wait_command("panels", lambda p: p["panels"]["codes"]["open"], 3, "Codes to open")
+    check("... a real click on it opens Codes, and the button goes", p["found"] == [], str(p["found"]))
+    command("search ")
+    command("panel codes close")
+
+
 def start(*extra: str) -> subprocess.Popen:
     env = dict(os.environ, T_NOTES_HOME=str(HOME), T_NOTES_TEST="1")
     program = [str(EXE)] if EXE else [str(PYTHON), str(ROOT / "tnotes.py")]
@@ -1087,6 +1385,7 @@ def main() -> int:
     original_cursor = cursor_position()
     process = start()
     notepad = None
+    trashed: list[str] = []
     try:
         # 1. A normal start opens the window in front, ready to type a task
         started = time.time()
@@ -1199,6 +1498,9 @@ def main() -> int:
         # The note's text size, as in Notepad: Ctrl + the real mouse wheel, Ctrl + plus / minus, Ctrl+0
         x, y, width, height = state["note_editor"]
         x, y = x + width // 2, y + height // 2
+        if root_at(x, y) != state["window"]:          # another program's window came over it: T-Notes once more
+            command("show")
+            time.sleep(0.6)
         if root_at(x, y) != state["window"]:
             raise Stop(f"the note isn't where it should be, so no click was made (there: {describe(root_at(x, y))})")
         mouse_drag([(x, y)])                                  # into the note, which brings T-Notes to the front
@@ -1238,6 +1540,8 @@ def main() -> int:
         check_draw_mode()
         check_mouse_mode(pad)
         check_recording(pad)
+        trashed = check_quick_view(real_running)
+        check_panels()
 
         # 6. A second start shows the first window; after a restart everything is still there
         second = start()
@@ -1259,9 +1563,19 @@ def main() -> int:
               json.dumps({key: state[key] for key in ("tasks", "notes", "codes")}, ensure_ascii=False))
         check("the note's text size is kept too", state["note_zoom"] == 110 and state["note_size"] == 12.1,
               f"{state['note_zoom']} {state['note_size']}")
+        p = command("panels")
+        check("the panels' layout and the saved workspace are kept too",
+              p["workspace"] == "Editing" and p["workspaces"] == ["Editing"]
+              and p["panels"]["clips"]["tabs"] == ["panel-notes"] and not p["panels"]["codes"]["open"],
+              f"{p['workspace']} {p['workspaces']} {p['panels']['clips']['tabs']}")
     except Stop as problem:
         check("test run", False, str(problem))
     finally:
+        if not trashed:
+            try:
+                trashed = (command("quick") or {}).get("trashed", [])
+            except Exception:  # noqa: BLE001
+                pass
         stop(process)
         if notepad:
             notepad.kill()
@@ -1276,6 +1590,10 @@ def main() -> int:
             time.sleep(0.3)
         left = unpacked_folders() - unpacked_before
         check("the exe leaves no unpacked files in the temp folder", not left, ", ".join(sorted(left)))
+    if trashed:
+        removed = clear_from_recycle_bin(trashed)
+        check("the test's own files are taken out of the Recycle Bin again", removed == len(trashed),
+              f"{removed} of {len(trashed)}")
     check("the start-with-Windows list is not touched", run_key_value() == run_before)
     check("the real data folder is not touched", REAL_HOME.exists() == real_before)
     log = HOME / "t-notes.log"

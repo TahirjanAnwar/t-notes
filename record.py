@@ -18,7 +18,10 @@ from ctypes import POINTER, byref, c_void_p, wintypes
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QWidget
+
+import pictures
 
 IS_WINDOWS = sys.platform == "win32"
 VIDEO_FPS = 30                     # the full screen manages about 25: each frame then simply lasts a little longer
@@ -476,6 +479,7 @@ class Recorder(QObject):
         self.seconds = 0.0                         # how long it has recorded
         self.size = (0, 0)                         # the frames' size, in pixels
         self.frames = 0
+        self.thumb = b""                           # a little picture of the last frame, for Quick view
         self._source = source
         self._log = log or (lambda text: None)
         self._go = threading.Event()
@@ -492,7 +496,7 @@ class Recorder(QObject):
         if self.phase or kind not in ("video", "gif") or rect[2] < 2 or rect[3] < 2:
             return False
         self.kind, self.path, self.phase = kind, path, "preparing"
-        self.seconds, self.frames = 0.0, 0
+        self.seconds, self.frames, self.thumb = 0.0, 0, b""
         self.size = video_size(rect[2], rect[3]) if kind == "video" else gif_size(rect[2], rect[3])
         self._go.clear()
         self._stop.clear()
@@ -586,6 +590,10 @@ class Recorder(QObject):
                 self.phase = "recording"
                 self.changed.emit()
                 keep = self._frames(kind, file, address, grab)
+                if keep:
+                    pixels = ctypes.string_at(address, width * height * 4)      # (kept in a name while read)
+                    frame = QImage(pixels, width, height, width * 4, QImage.Format.Format_RGB32)
+                    self.thumb = pictures.thumbnail(frame)
             finally:
                 file.close(self.seconds, keep=keep)
         finally:

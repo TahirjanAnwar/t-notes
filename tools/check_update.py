@@ -48,8 +48,8 @@ PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
 DIST_EXE = ROOT / "dist" / "T-Notes.exe"
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / r"Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 VERSION = re.search(r'^VERSION = "([^"]+)"', (ROOT / "tnotes.py").read_text(encoding="utf-8"), re.M).group(1)
-SOURCES = ["tnotes.py", "draw.py", "record.py", "store.py", "vault.py", "winkeys.py", "tnotes.spec", "requirements.txt",
-           ".gitignore"]
+SOURCES = ["tnotes.py", "draw.py", "record.py", "pictures.py", "store.py", "vault.py", "winkeys.py", "tnotes.spec",
+           "requirements.txt", ".gitignore"]
 FOLDERS = ["locales", "assets", "launcher"]
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="T-Notes test", GIT_AUTHOR_EMAIL="test@example.invalid",
                GIT_COMMITTER_NAME="T-Notes test", GIT_COMMITTER_EMAIL="test@example.invalid",

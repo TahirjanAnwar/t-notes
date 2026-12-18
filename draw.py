@@ -8,7 +8,9 @@ and in recordings like any other window.
   - W and K switch to a white or black board and back; each keeps its own drawing until draw mode ends
   - Ctrl+V pastes a picture (a screenshot made with Win+Shift+S, a copied picture, copied picture files), and picture
     files can be dragged in. The move tool moves them, a corner resizes them, Delete removes the chosen one.
-  - Ctrl+C copies the page as one picture, Ctrl+S saves it as a PNG; Ctrl+Z undoes; Esc ends draw mode
+  - Ctrl+C copies the page as one picture, Ctrl+S saves it: as a PNG, a JPG, or whichever of the two is smaller
+    (right-click a save button to choose; pictures.py). Both also land in T-Notes' Quick view. Ctrl+Z undoes; Esc
+    ends draw mode
   - the area tool (S) picks one part of the page, to move and resize; then Copy and Save take only that part
   - the mouse button gives the normal mouse back, to click and type in other windows: the drawing stays over the
     real screen (a see-through window that lets every click through) and the bar stays. A pen, a colour or the draw
@@ -21,7 +23,8 @@ and in recordings like any other window.
 The bar is a little window of its own, so it can still be clicked while the drawing lets the clicks through. It
 isn't see-through (its round corners are a mask): Windows can keep only such windows out of recordings.
 It knows nothing else about T-Notes: the app (the host) gives it its texts, fonts, settings and the folder for
-saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log(); for
+saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log(); copying
+and saving a picture go through host.copy_picture() and host.save_picture() (which add it to Quick view); for
 the mouse button host.screen_picture() (the screen as it is now), host.focus(), host.open_tnotes() and
 host.shortcut_text(); for recording host.recorder() (T-Notes' one record.Recorder, which outlives draw mode and
 tells T-Notes when a file is saved) and host.videos_folder().
@@ -34,11 +37,12 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, QSizeF, QTimer, Qt, Signal
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QIcon, QImage,
-                           QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QRadialGradient,
-                           QRegion)
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QToolButton, QToolTip, QWidget
+from PySide6.QtGui import (QActionGroup, QColor, QCursor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication,
+                           QIcon, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF,
+                           QRadialGradient, QRegion)
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QToolTip, QWidget
 
+import pictures
 import record
 
 COLOURS = {"red": "#ff3b30", "yellow": "#ffcc00", "green": "#34c759", "blue": "#0a84ff", "white": "#ffffff",
@@ -479,6 +483,7 @@ class Toolbar(QFrame):
         self.copy.clicked.connect(canvas.copy)
         self.save = self._button("save", row=row)
         self.save.clicked.connect(canvas.save)
+        canvas.type_menu_on(self.save)
         self._line(row)
         self.record = self._button("record", row=row)
         self.record.clicked.connect(lambda: canvas.toggle_recording("video"))
@@ -538,9 +543,10 @@ class Toolbar(QFrame):
         tips = [(self.undo, "draw_undo", "Ctrl+Z"), (self.clear, "draw_clear", "Delete"),
                 (self.boards["white"], "draw_white_board", "W"), (self.boards["black"], "draw_black_board", "K"),
                 (self.paste, "draw_paste", "Ctrl+V"), (self.copy, "draw_copy", "Ctrl+C"),
-                (self.save, "draw_save", "Ctrl+S"), (self.close_button, "draw_close", "Esc")]
+                (self.close_button, "draw_close", "Esc")]
         for button, name, key in tips:
             button.setToolTip(f"{t(name)}  ({key})")
+        self.save.setToolTip(self.canvas.save_tip())
         self.mouse.setToolTip(t("draw_mouse"))
         home_key = self.canvas.host.shortcut_text("shortcut")
         self.home.setToolTip(f"{t('draw_home')}  ({home_key})" if home_key else t("draw_home"))
@@ -657,7 +663,8 @@ class CropBar(QFrame):
         self.save = self._button("save", t("save"), canvas.save, row)
         self.clear = self._button("close", "", lambda: canvas.set_crop(None), row)
         self.copy.setToolTip(f"{t('draw_copy')}  (Ctrl+C)")
-        self.save.setToolTip(f"{t('draw_save')}  (Ctrl+S)")
+        self.save.setToolTip(canvas.save_tip())
+        canvas.type_menu_on(self.save)
         self.clear.setToolTip(f"{t('draw_crop_clear')}  (Esc)")
         self.hide()
 
@@ -793,14 +800,6 @@ class Countdown(QWidget):
         p.end()
 
 
-def unique_path(folder: Path, name: str, suffix: str) -> Path:
-    """folder/name.suffix, or "name (2).suffix" and so on when that is taken."""
-    path, number = folder / f"{name}{suffix}", 2
-    while path.exists():
-        path, number = folder / f"{name} ({number}){suffix}", number + 1
-    return path
-
-
 # ---------------------------------------------------------------- the screen to draw on
 
 class DrawWindow(QWidget):
@@ -851,6 +850,7 @@ class DrawWindow(QWidget):
         self.drag: tuple | None = None             # moving or resizing a picture: kind, corner, start, rect
         self._drag_saved = False
         self.saved: list[Path] = []
+        self.type_menu: QMenu | None = None       # the picture type menu, while it is open
         self.crop: QRectF | None = None            # the area: the one part of the page that Copy and Save take
         self.crop_drag: tuple | None = None        # making, moving or resizing it: kind, start, rect, the area before
         self._crop_moved = False
@@ -1742,26 +1742,60 @@ class DrawWindow(QWidget):
         if self.mouse_mode:
             self.draw_again(self.copy)
             return
-        QGuiApplication.clipboard().setImage(self.picture())
+        self.host.copy_picture(self.picture())    # on the clipboard, and into Quick view
         self.show_toast(self.host.t("draw_copied"))
 
     def save(self) -> None:
+        """Saves the page (or the area) in the pictures folder, as the picture type setting says."""
         if self.mouse_mode:
             self.draw_again(self.save)
             return
-        folder = Path(self.host.pictures_folder())
-        name = time.strftime("T-Notes %Y-%m-%d %H.%M.%S")
         try:
-            folder.mkdir(parents=True, exist_ok=True)
-            path = unique_path(folder, name, ".png")
-            if not self.picture().save(str(path), "PNG"):
-                raise OSError("the picture could not be written")
+            path = Path(self.host.save_picture(self.picture()))
         except OSError as error:
             self.host.log(f"drawing not saved: {error}")
             self.show_toast(self.host.t("draw_save_failed", error=str(error)), 6000)
             return
         self.saved.append(path)
         self.show_toast(self.host.t("draw_saved", path=short_path(path)), 4500)
+
+    # ---- the picture type: PNG, JPG or the smaller of the two (right-click a save button)
+    def save_tip(self) -> str:
+        t = self.host.t
+        kind = self.host.settings.get("picture_type")
+        kind = kind if kind in pictures.TYPES else "png"
+        return f"{t('draw_save')}: {t('picture_' + kind + '_short')}  (Ctrl+S)\n{t('draw_save_type')}"
+
+    def type_menu_on(self, button: QToolButton) -> None:
+        button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        button.customContextMenuRequested.connect(lambda point, b=button: self.picture_type_menu(b))
+
+    def picture_type_menu(self, button: QToolButton) -> None:
+        t = self.host.t
+        menu = QMenu(button)
+        menu.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)     # over the drawing and the bar
+        menu.setLayoutDirection(self.layoutDirection())
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):     # the tests
+            menu.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        current = self.host.settings.get("picture_type")
+        group = QActionGroup(menu)
+        for kind in pictures.TYPES:
+            action = menu.addAction(t(f"picture_{kind}"))
+            action.setCheckable(True)
+            action.setChecked(kind == current or (kind == "png" and current not in pictures.TYPES))
+            group.addAction(action)
+            action.triggered.connect(lambda checked=False, k=kind: self.set_picture_type(k))
+        self.type_menu = menu                     # (for the tests)
+        menu.exec(button.mapToGlobal(QPoint(0, button.height())))
+        self.type_menu = None
+
+    def set_picture_type(self, kind: str) -> None:
+        if kind not in pictures.TYPES:
+            return
+        self.host.settings.set("picture_type", kind)
+        self.bar.save.setToolTip(self.save_tip())
+        self.crop_bar.save.setToolTip(self.save_tip())
+        self.show_toast(self.host.t("picture_type_now", type=self.host.t(f"picture_{kind}")), 3500)
 
     # ---- recording: a video, or a GIF of up to 5 seconds, of the screen or of the area
     def recording(self) -> str:
@@ -1794,7 +1828,8 @@ class DrawWindow(QWidget):
             self.use_mouse(hint=False)             # the real screen, with the drawing over it
         area = QRectF(self.crop) if self.crop is not None else QRectF(self.rect())
         folder = Path(self.host.videos_folder() if kind == "video" else self.host.pictures_folder())
-        path = unique_path(folder, time.strftime("T-Notes %Y-%m-%d %H.%M.%S"), ".mp4" if kind == "video" else ".gif")
+        path = pictures.unique_path(folder, time.strftime("T-Notes %Y-%m-%d %H.%M.%S"),
+                                    ".mp4" if kind == "video" else ".gif")
         if not self.recorder.prepare(kind, record.screen_rect(self, area), str(path)):
             return
         self.rec_kind = kind
@@ -1912,7 +1947,8 @@ class DrawWindow(QWidget):
         tools = self.bar
         bar_buttons = {name: on_bar(button) for name, button in
                        [("home", tools.home), ("mouse", tools.mouse), ("undo", tools.undo), ("clear", tools.clear),
-                        ("copy", tools.copy), ("close", tools.close_button), ("white", tools.boards["white"]),
+                        ("copy", tools.copy), ("save", tools.save), ("close", tools.close_button),
+                        ("white", tools.boards["white"]),
                         ("record", tools.record), ("gif", tools.gif)]
                        + list(tools.tools.items()) + [(f"colour-{n}", b) for n, b in tools.colours.items()]}
         place = tools.pos() - self.geometry().topLeft()
@@ -1923,6 +1959,8 @@ class DrawWindow(QWidget):
                 "pictures": [rect(item.rect) for item in self.page.items if isinstance(item, Picture)],
                 "selected": rect(self.selected.rect) if self.selected is not None else None,
                 "undo": len(self.page.undo), "saved": [str(path) for path in self.saved],
+                "save_tip": self.bar.save.toolTip(),
+                "type_menu": [[a.text(), a.isChecked()] for a in self.type_menu.actions()] if self.type_menu else [],
                 "toast": self.toast.text() if self.toast.isVisible() else "",
                 "ink_toast": self.ink.toast.text() if self.ink.toast.isVisible() else "",
                 "geometry": [self.x(), self.y(), self.width(), self.height()], "ratio": self.devicePixelRatioF(),

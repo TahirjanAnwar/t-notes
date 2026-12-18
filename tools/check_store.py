@@ -1,6 +1,7 @@
-"""Checks store.py and vault.py without a window: the day plan moving on, notes, codes, copied texts, search,
-the daily backup, and the PIN lock (wrong PIN, right PIN, after a restart, change, forgot). Uses a temporary
-folder, never the real t-notes.db.
+"""Checks store.py and vault.py without a window: the day plan moving on, notes, codes, copied texts, Quick view's
+list (newest first, search, only the newest copied pictures kept), search, the daily backup, and the PIN lock (wrong
+PIN, right PIN, after a restart, change, forgot). Also an old t-notes.db (from before Quick view) opening with it.
+Uses a temporary folder, never the real t-notes.db.
 
     .venv\\Scripts\\python.exe tools\\check_store.py
 """
@@ -151,12 +152,50 @@ def check_vault(s: st.Store) -> None:
           count == 1 and not fresh.has_pin() and s.code(k) is None and s.code(plain) is not None, count)
 
 
+def check_shots(s: st.Store) -> None:
+    saved = s.add_shot(r"C:\Pictures\T-Notes\T-Notes 2026-12-18 10.00.00.png", "picture", "saved", 1920, 1080,
+                       thumb=b"jpg")
+    video = s.add_shot(r"C:\Videos\T-Notes\T-Notes 2026-12-18 10.01.00.mp4", "video", "recorded", 1280, 720, 12.5)
+    copies = [s.add_shot(f"C:\\quick\\Copied {i}.jpg", "picture", "clipboard", 800, 600, digest=f"d{i}")
+              for i in range(5)]
+    rows = s.shots()
+    check("Quick view lists the newest first", [row["id"] for row in rows] == copies[::-1] + [video, saved])
+    check("... and keeps what it is", rows[-1]["width"] == 1920 and bytes(rows[-1]["thumb"]) == b"jpg"
+          and s.shot(video)["seconds"] == 12.5 and s.shot(video)["origin"] == "recorded")
+    check("search finds files by name and kind", [row["id"] for row in s.shots("mp4")] == [video]
+          and [row["id"] for row in s.shots("video")] == [video] and len(s.shots("copied")) == 5)
+    check("the newest copied picture's fingerprint", s.newest_copy_digest() == "d4", s.newest_copy_digest())
+    extra = s.extra_copies(3)
+    check("beyond the newest 3 copies: the 2 oldest copies (never the video or the saved picture)",
+          [row["id"] for row in extra] == copies[:2][::-1], str([row["id"] for row in extra]))
+    for row in extra:
+        s.delete_shot(row["id"])
+    check("deleting leaves the rest", len(s.shots()) == 5 and s.shot(copies[0]) is None)
+
+
+def check_old_file(folder: Path) -> None:
+    """A t-notes.db made before Quick view: it opens, keeps its data and gets the new list."""
+    path = folder / "old.db"
+    db = sqlite3.connect(str(path))
+    db.executescript("CREATE TABLE clips (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, at TEXT NOT NULL);"
+                     "INSERT INTO clips (text, at) VALUES ('kept from before', '2026-12-01 10:00:00');"
+                     "PRAGMA user_version = 1;")
+    db.commit()
+    db.close()
+    s = st.Store(path)
+    check("an older data file opens, keeps its data and gets Quick view's list",
+          texts(s.clips()) == ["kept from before"] and s.shots() == [])
+    s.close()
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
         s = st.Store(folder / "t-notes.db")
         check_tasks(s)
         check_notes_codes_clips(s)
+        check_shots(s)
+        check_old_file(folder)
         check_backup(s, folder / "backups")
         if vt.AVAILABLE:
             check_vault(s)

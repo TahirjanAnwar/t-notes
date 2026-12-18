@@ -1,27 +1,56 @@
 # T-Notes
 
-Your day plan, notes, codes and clipboard in one small window, for Windows 10 and 11.
+Your day plan, notes, screenshots, clipboard and codes in one small window, for Windows 10 and 11.
 Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it.
 Press **Ctrl+Alt+D** to draw on the screen: to show something in a presentation, a video call or a recording.
 It can also record the screen as a video, or as a short GIF.
 
 ![T-Notes in English](docs/screenshot-en.png)
 
-## The four parts
+## The panels
 
 - **Today**: the plan for the day, as a checklist. What you don't finish moves to the next day by itself.
   The arrows show other days. Double-click a task to change it; right-click to move it.
 - **Notes**: just write: it saves by itself. The first line is the note's name.
   Ctrl + the mouse wheel makes the text bigger or smaller, as in Notepad (also Ctrl + plus / minus; Ctrl+0 goes
   back to 100%).
-- **Codes**: commands, code and keys. One click copies them.
-  Tick **Secret** for passwords and API keys: they are locked with a PIN, and a copied secret
-  leaves the clipboard after 30 seconds (it is not kept in the Win+V history either).
+- **Quick view**: your screenshots and recordings, each with a little picture: what you save or copy in draw mode,
+  its videos and GIFs, and pictures you copy anywhere (a Win+Shift+S screenshot, Copy image in a browser).
+  Click the little picture to open it. Its buttons copy it again (to paste in a chat, an email or a folder), show
+  it in its folder, or delete it: deleted files go to the **Recycle Bin**, so you can still get them back.
+  **Clean all** (the bin at the top) moves them all there, after asking. Copied pictures are kept in
+  `%APPDATA%\T-Notes\quick` (the last 50; older ones go to the Recycle Bin).
 - **Clipboard**: the last 50 texts you copied (Ctrl+C). Click to copy one again, or keep it in Codes.
   Copies that password managers mark as private are not kept.
+- **Codes**: commands, code and keys. One click copies them. It opens from the ⋯ menu (**Codes**), as a window of
+  its own. Tick **Secret** for passwords and API keys: they are locked with a PIN, and a copied secret
+  leaves the clipboard after 30 seconds (it is not kept in the Win+V history either).
 
-The search box looks in all four. The ⤢ button shows one part big. The pin keeps T-Notes on top of other windows.
+The search box looks in all of them; a closed panel with matches gets a button next to the search box that opens
+it. The ⤢ button shows one panel big. The pin keeps T-Notes on top of other windows.
 Both shortcuts can be changed: ⋯ menu → **Change shortcuts**.
+
+### Your own layout: panels and workspaces
+
+- **Move a panel**: drag its title to another place in the window. Drop it on another panel and they share the
+  place as tabs. Drag it out of the window, double-click its title, or click its ⧉ button, and it becomes a window of
+  its own (the same button puts it back). Panel windows hide and come back with T-Notes.
+- **Close a panel** with its ✕ button; ⋯ menu → **Panels** opens it again.
+- **Workspaces**: ⋯ menu → **Workspace** → **Save as a new workspace…** keeps where the panels are now, under a
+  name. Pick it there later to get that layout back; **Default** puts everything back as at first.
+- T-Notes remembers the layout, also after a restart.
+
+### Picture type
+
+⋯ menu → **Picture type** (in draw mode: right-click the save button) chooses how pictures are saved:
+
+- **PNG**: the best quality (nothing is lost). The default.
+- **JPG**: a smaller file that looks the same (quality 92, all colour detail kept).
+- **Smallest file**: T-Notes makes both and keeps the smaller one.
+
+Tested on screenshots and photos: for photos and video frames a JPG is 4 to 10 times smaller than a PNG. For
+screenshots of apps and text, the PNG is usually the smaller file: a JPG that looks just as sharp is 1.5 to 5 times
+bigger. **Smallest file** picks the right one for each picture.
 
 ## Draw on the screen
 
@@ -40,7 +69,8 @@ The screen holds still and you draw on it. **Esc** ends it.
   Drag a picture to move it, or a corner to make it bigger or smaller.
 - **Copy and save**: Ctrl+C copies the screen (or board) with your drawing as one picture, to paste in a chat or
   a document.
-  Ctrl+S saves it in `Pictures\T-Notes`.
+  Ctrl+S saves it in `Pictures\T-Notes`, as the picture type says (right-click the save button to change it).
+  Both also show up in Quick view.
 - **Only one part**: press **S** (or click the crop button) and drag over the part you want. Drag inside it to move
   it, or a corner or a side to make it bigger or smaller. Copy and Save (also the buttons next to it) then take only
   that part. Esc removes the area.
@@ -55,7 +85,8 @@ The screen holds still and you draw on it. **Esc** ends it.
   (the screen holds still while you draw). Click the button again, or press Esc, to stop: a GIF also stops by
   itself after 5 seconds.
   Videos go in `Videos\T-Notes`, GIFs in `Pictures\T-Notes`, and each one is also copied, so you can paste it
-  straight into a chat, an email or a folder. The bar and the 3, 2, 1 are not in the recording.
+  straight into a chat, an email or a folder, and shows in Quick view. The bar and the 3, 2, 1 are not in the
+  recording.
   Videos have no sound.
 - Ctrl+Z undoes, Ctrl+Y does it again. The bin button clears the page. A mouse, a pen or a touch screen all work.
 
@@ -131,10 +162,13 @@ English, Uyghur, Turkish, Arabic and Dutch (⋯ menu → Language).
 
 ## For developers
 
-- `tnotes.py`: the window, the tray icon and the clipboard list (Qt for Python, PySide6)
+- `tnotes.py`: the window and its panels (Qt dock widgets), Quick view, the tray icon and the clipboard list (Qt for
+  Python, PySide6)
 - `draw.py`: draw mode (the drawing window, its tools, boards and pictures)
 - `record.py`: draw mode's recordings: the screen through Windows (GDI), videos with Windows' own H.264 encoder
   (Media Foundation), GIFs with Pillow
+- `pictures.py`: saving pictures as PNG, JPG (Pillow) or the smaller of the two; Quick view's little pictures; the
+  Recycle Bin
 - `store.py`: everything T-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt)
 - `winkeys.py`: the system-wide shortcuts and bringing a window to the front (Win32 through ctypes)
 - `locales/*.json`: the app's texts in five languages
@@ -149,13 +183,15 @@ Checks:
 .venv\Scripts\python.exe tools\check_update.py
 ```
 
-- `check_store.py`: the data part (tasks, notes, codes, clipboard, PIN lock)
+- `check_store.py`: the data part (tasks, notes, codes, clipboard, Quick view's list, PIN lock)
 - `check_draw.py`: draw mode on a made-up screen: every tool, undo, the boards, pasting, moving and resizing
-  pictures, copy and save, the area for one part, the mouse and house buttons, recording a video and a GIF (from
-  made-up frames), the keys, the speed with many lines, and its texts in all five languages
+  pictures, copy and save (PNG, JPG, the smaller one), the area for one part, the mouse and house buttons,
+  recording a video and a GIF (from made-up frames), the keys, the speed with many lines, and its texts in all five
+  languages
 - `check_app.py`: the real window with real keystrokes and mouse (draw mode too, and its mouse button over Notepad;
-  recording a GIF of the white board and a video inside the test's own Notepad; the note's text size), in a test copy
-  with its own data. With `--exe` it checks the built `T-Notes.exe` the same way.
+  recording a GIF of the white board and a video inside the test's own Notepad; the note's text size; Quick view's
+  buttons and the Recycle Bin; moving panels, panel windows and workspaces), in a test copy with its own data. With
+  `--exe` it checks the built `T-Notes.exe` the same way.
 - `check_update.py`: the update button for real. A copy of the built `T-Notes.exe` updates itself from a little
   server on this PC that plays GitHub (a damaged download is refused, a good one is swapped in), and a test clone
   updates itself with `git pull`. Build `dist\T-Notes.exe` first.

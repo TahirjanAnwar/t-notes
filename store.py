@@ -1,4 +1,6 @@
-"""Everything T-Notes keeps, in one SQLite file (t-notes.db): the day plans, notes, codes and copied texts.
+"""Everything T-Notes keeps, in one SQLite file (t-notes.db): the day plans, notes, codes, copied texts, and what
+Quick view lists (the pictures, videos and GIFs themselves are files: this keeps where they are and a little picture
+of each).
 
 Every change is written at once. Once a day a copy of the file goes into backups\\ and the last 14 copies are kept.
 Only the window thread uses the store, so there is no locking.
@@ -41,6 +43,18 @@ CREATE TABLE IF NOT EXISTS codes (
 CREATE TABLE IF NOT EXISTS clips (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     text        TEXT NOT NULL,
+    at          TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS shots (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    path        TEXT NOT NULL,              -- the file: a picture, a video or a GIF
+    kind        TEXT NOT NULL,              -- picture, video or gif
+    origin      TEXT NOT NULL,              -- saved or copied (in draw mode), recorded, or clipboard (copied anywhere)
+    width       INTEGER NOT NULL DEFAULT 0,
+    height      INTEGER NOT NULL DEFAULT 0,
+    seconds     REAL NOT NULL DEFAULT 0,    -- how long a video or GIF is
+    digest      TEXT NOT NULL DEFAULT '',   -- a copied picture's fingerprint: the same one copied again is kept once
+    thumb       BLOB,                       -- the little picture Quick view shows
     at          TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (
@@ -221,6 +235,34 @@ class Store:
 
     def clear_clips(self) -> None:
         self.db.execute("DELETE FROM clips")
+
+    # ---------------------------------------------------------------- Quick view
+    COPIES = ("copied", "clipboard")            # files T-Notes made itself, of copied pictures
+
+    def shots(self, query: str = "") -> list[sqlite3.Row]:
+        rows = self.db.execute("SELECT * FROM shots ORDER BY id DESC").fetchall()
+        return [row for row in rows if matches(f"{Path(row['path']).name} {row['kind']}", query)]
+
+    def shot(self, shot_id: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM shots WHERE id = ?", (shot_id,)).fetchone()
+
+    def add_shot(self, path: str, kind: str, origin: str, width: int = 0, height: int = 0, seconds: float = 0.0,
+                 digest: str = "", thumb: bytes | None = None) -> int:
+        return self.db.execute("INSERT INTO shots (path, kind, origin, width, height, seconds, digest, thumb, at) "
+                               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                               (str(path), kind, origin, int(width), int(height), float(seconds), digest, thumb,
+                                now())).lastrowid
+
+    def newest_copy_digest(self) -> str:
+        return self._value("SELECT digest FROM shots WHERE origin = 'clipboard' ORDER BY id DESC LIMIT 1") or ""
+
+    def extra_copies(self, keep: int) -> list[sqlite3.Row]:
+        """The copied pictures beyond the newest `keep` (videos and saved pictures are never counted)."""
+        return self.db.execute("SELECT * FROM shots WHERE origin IN (?, ?) ORDER BY id DESC LIMIT -1 OFFSET ?",
+                               (*self.COPIES, max(0, int(keep)))).fetchall()
+
+    def delete_shot(self, shot_id: int) -> None:
+        self.db.execute("DELETE FROM shots WHERE id = ?", (shot_id,))
 
     # ---------------------------------------------------------------- settings that belong to the data
     def get_meta(self, key: str):

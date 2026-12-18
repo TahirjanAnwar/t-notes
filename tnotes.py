@@ -1,14 +1,20 @@
-"""T-Notes - your day plan, notes, codes and clipboard in one small window.
+"""T-Notes - your day plan, notes, screenshots, clipboard and codes in one small window.
 
-Press Ctrl+Alt+N in any program and T-Notes opens, with four parts:
-  Today      the plan for the day as a checklist; what isn't done moves to the next day by itself
-  Notes      quick notes that save themselves; Ctrl + the mouse wheel makes the text bigger or smaller (as in Notepad)
-  Codes      commands and code to copy with one click; secret ones (passwords, API keys) locked with a PIN
-  Clipboard  the last texts you copied (Ctrl+C), to copy again or to keep in Codes
+Press Ctrl+Alt+N in any program and T-Notes opens, with these panels:
+  Today       the plan for the day as a checklist; what isn't done moves to the next day by itself
+  Notes       quick notes that save themselves; Ctrl + the mouse wheel makes the text bigger or smaller (as Notepad)
+  Quick view  draw mode's pictures, videos and GIFs, and pictures copied anywhere (Win+Shift+S), each with a little
+              picture of it: open it, copy it, show it in its folder, or move it to the Recycle Bin
+  Clipboard   the last texts you copied (Ctrl+C), to copy again or to keep in Codes
+  Codes       commands and code to copy with one click; secret ones (passwords, API keys) locked with a PIN. It is
+              closed at first: the ⋯ menu opens it, as a window of its own
+Every panel moves (Qt's dock widgets): drag its title to another place in the window, onto another panel (they
+become tabs) or out of the window (a window of its own); close it, and open it again from the ⋯ menu. The layout
+can be saved as a workspace with a name, to switch between layouts.
 Ctrl+Alt+D (or the pen button) is draw mode: drawing on the screen or on a board, to show something; its area tool
 copies or saves just one part, its mouse button gives the normal mouse back while the drawing and the bar stay, its
 house button opens T-Notes, and its record and GIF buttons record a video, or a GIF of up to 5 seconds, of the
-screen or the area (draw.py, record.py).
+screen or the area (draw.py, record.py). Pictures are saved as PNG, JPG or whichever is smaller (pictures.py).
 
 It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
@@ -39,7 +45,7 @@ from pathlib import Path
 
 APP_NAME = "T-Notes"
 APP_ID = "TProduction.TNotes"
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 IS_WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe (tnotes.spec), not the source copy
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -58,15 +64,16 @@ SERVER_NAME = "T-Notes-" + hashlib.sha1(f"{getpass.getuser()}|{HOME}".lower().en
 from PySide6.QtCore import (QByteArray, QDate, QLocale, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize,
                             QStandardPaths, QTimer, QUrl, Qt, Signal, qInstallMessageHandler)
 from PySide6.QtGui import (QActionGroup, QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QGuiApplication,
-                           QIcon, QImage, QImageReader, QKeySequence, QLinearGradient, QPainter, QPalette, QPixmap,
-                           QShortcut, QSyntaxHighlighter, QTextCharFormat)
+                           QIcon, QImage, QImageReader, QKeySequence, QLinearGradient, QPainter, QPalette, QPen,
+                           QPixmap, QPolygonF, QShortcut, QSyntaxHighlighter, QTextCharFormat)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout, QKeySequenceEdit, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
-                               QScrollArea, QSizePolicy, QSplitter, QSystemTrayIcon, QTextEdit, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDockWidget, QFrame, QHBoxLayout, QKeySequenceEdit,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit,
+                               QPushButton, QScrollArea, QSizePolicy, QSplitter, QSystemTrayIcon, QTabWidget,
+                               QTextEdit, QToolButton, QVBoxLayout, QWidget)
 
 import draw
+import pictures
 import record
 import store as st
 import vault as vt
@@ -84,7 +91,8 @@ GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Courier New"]
 DEFAULTS = {"language": "ug", "shortcut": "Ctrl+Alt+N", "keep_copies": True, "clip_limit": 50, "on_top": False,
             "geometry": "", "splits": {}, "expanded": "", "autostart_done": False,
-            "draw_shortcut": "Ctrl+Alt+D", "draw": {}, "draw_hint_done": False, "note_zoom": 100}
+            "draw_shortcut": "Ctrl+Alt+D", "draw": {}, "draw_hint_done": False, "note_zoom": 100,
+            "picture_type": "png", "panels": "", "workspaces": {}, "workspace": ""}
 NOTE_SIZE = 11.0                  # the text of a note at 100 %
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 10, 500, 10    # Ctrl + the mouse wheel in a note, as in Notepad
 HOTKEY_OPEN, HOTKEY_DRAW = 1, 2            # the two system-wide shortcuts, by their setting
@@ -101,6 +109,11 @@ G = {"calendar": "", "note": "", "code": "", "clipboard": "", "searc
      "right": "", "close": "", "save": "", "check": ""}
 G["update"] = ""         # Sync: the blue button when a new version is ready
 G["draw"] = ""           # a pen drawing a line: draw mode
+G["quick"] = "\ueb9f"          # Photo2: Quick view
+G["folder"] = "\ued25"         # OpenFolderHorizontal: show it in its folder
+G["popout"] = "\ue8a7"         # OpenInNewWindow: a panel in a window of its own
+G["popin"] = "\ue944"          # ... and back into T-Notes' window
+G["panels"] = "\uf0e2"         # GridView: the panels and workspaces
 LTR, RTL = Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft
 
 
@@ -648,15 +661,32 @@ def is_private(mime: QMimeData) -> bool:
     return False
 
 
-def clipboard_mime(text: str, secret: bool) -> QMimeData:
-    mime = QMimeData()
-    mime.setText(text)
-    if secret and IS_WINDOWS:
-        # The same marks password managers use: not in Win+V history, not synced, not kept by clipboard tools.
+def mark_private(mime: QMimeData) -> None:
+    """The same marks password managers use: not in Win+V history, not synced, not kept by clipboard tools."""
+    if IS_WINDOWS:
         zero = QByteArray(b"\x00\x00\x00\x00")
         mime.setData(WIN_MIME.format("ExcludeClipboardContentFromMonitorProcessing"), QByteArray(b"\x01"))
         mime.setData(WIN_MIME.format("CanIncludeInClipboardHistory"), zero)
         mime.setData(WIN_MIME.format("CanUploadToCloudClipboard"), zero)
+
+
+def clipboard_kind(mime: QMimeData | None) -> str:
+    """What a copy is to T-Notes: "picture" (it goes in Quick view), "text" (the Clipboard list) or "" (neither:
+    copied files, whose names Qt would give as text, or nothing it keeps). A copy with text and a picture (Excel,
+    Word) is text."""
+    if mime is None:
+        return ""
+    plain = mime.hasFormat("text/plain")
+    if mime.hasImage() and not plain:
+        return "picture"
+    return "text" if plain else ""
+
+
+def clipboard_mime(text: str, secret: bool) -> QMimeData:
+    mime = QMimeData()
+    mime.setText(text)
+    if secret:
+        mark_private(mime)
     return mime
 
 
@@ -672,7 +702,20 @@ QLabel#error { color: #ff8a80; }
 QLabel#toast { color: #ffffff; background: #0d3a5c; border: 1px solid #0099ff; border-radius: 10px; padding: 7px 14px; }
 QLabel[done="true"] { color: #6d707b; }
 QLabel#codePreview { color: #b9bcc7; }
-QFrame#card { background: #22232a; border: 1px solid #30313a; border-radius: 12px; }
+QWidget#cardHead { background: #22232a; border: 1px solid #30313a; border-bottom: none;
+    border-top-left-radius: 12px; border-top-right-radius: 12px; }
+QFrame#card { background: #22232a; border: 1px solid #30313a; border-top: none;
+    border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
+QMainWindow#panels { background: #1b1c22; }
+QMainWindow#panels::separator { background: transparent; width: 10px; height: 10px; }
+QMainWindow#panels::separator:hover { background: #2a2b33; }
+QTabBar::tab { background: #1b1c22; color: #9da0ab; border: 1px solid #30313a; border-bottom: none;
+    border-top-left-radius: 8px; border-top-right-radius: 8px; padding: 4px 14px; margin-right: 3px; }
+QTabBar::tab:selected { background: #22232a; color: #ffffff; }
+QTabBar::tab:hover:!selected { color: #ffffff; }
+QLabel#thumb { background: #141519; border: 1px solid #30313a; border-radius: 6px; }
+QToolButton#foundChip { color: #66c2ff; border: 1px solid #0d3a5c; border-radius: 9px; padding: 2px 8px; }
+QToolButton#foundChip:hover { background: #0d3a5c; color: #ffffff; }
 QWidget#row { background: transparent; border: none; border-bottom: 1px solid #2b2c34; }
 QWidget#row:hover { background: #272932; }
 QScrollArea, QWidget#rowBox { background: transparent; border: none; }
@@ -1185,16 +1228,24 @@ class ShortcutDialog(Dialog):
 # ---------------------------------------------------------------- the four cards
 
 class Card(QFrame):
-    """A rounded box with a title row (icon, title, a small extra text, buttons, show-only-this) and content."""
+    """A panel's content, in a rounded box. Its title row, self.head (icon, title, a small extra text, the card's own
+    buttons, then show-only-this, a window of its own and close), is the panel's title bar: dragging it moves the
+    panel (see Panel)."""
 
     def __init__(self, owner: "TNotes", name: str, glyph: str):
         super().__init__()
-        self.owner, self.name = owner, name
+        self.owner, self.name, self.glyph = owner, name, glyph
+        self.panel: Panel | None = None
+        self.found = 0                         # how many match the search (also while the panel is closed)
         self.setObjectName("card")
         self.box = QVBoxLayout(self)
-        self.box.setContentsMargins(14, 10, 10, 12)
+        self.box.setContentsMargins(14, 4, 10, 12)
         self.box.setSpacing(8)
-        head = QHBoxLayout()
+        self.head = QWidget()
+        self.head.setObjectName("cardHead")
+        self.head.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        head = QHBoxLayout(self.head)
+        head.setContentsMargins(14, 8, 8, 2)
         head.setSpacing(2)
         self.icon = QLabel()
         self.icon.setPixmap(glyph_icon(glyph, LIGHT_BLUE).pixmap(18, 18))
@@ -1213,18 +1264,34 @@ class Card(QFrame):
         head.addLayout(self.tools)
         self.expand = icon_button(G["expand"])
         self.expand.clicked.connect(lambda: owner.window.toggle_expanded(self.name))
-        head.addWidget(self.expand)
-        self.box.addLayout(head)
+        self.float_button = icon_button(G["popout"])
+        self.float_button.clicked.connect(lambda: owner.window.toggle_floating(self.name))
+        self.close_button = icon_button(G["close"])
+        self.close_button.clicked.connect(lambda: owner.window.close_panel(self.name))
+        for button in (self.expand, self.float_button, self.close_button):
+            head.addWidget(button)
         self._refresh_pending = False
 
     def retranslate(self) -> None:
+        t = self.owner.t
         self.title.setFont(self.owner.title_font())
         self.extra.setFont(self.owner.fonts.ui(self.owner.lang, 9))
-        self.show_expanded(bool(self.owner.window.expanded) if hasattr(self.owner, "window") else False)
+        self.icon.setToolTip(t("panel_drag"))
+        self.title.setToolTip(t("panel_drag"))
+        self.close_button.setToolTip(t("panel_close"))
+        window = getattr(self.owner, "window", None)
+        self.show_expanded(bool(window.expanded) if window is not None else False)
+        self.show_floating(self.panel is not None and self.panel.isFloating())
 
     def show_expanded(self, expanded: bool) -> None:
         self.expand.setIcon(glyph_icon(G["collapse" if expanded else "expand"]))
         self.expand.setToolTip(self.owner.t("show_all" if expanded else "show_one"))
+
+    def show_floating(self, floating: bool) -> None:
+        """In a window of its own its button puts it back; showing it alone is for panels in the window."""
+        self.float_button.setIcon(glyph_icon(G["popin" if floating else "popout"]))
+        self.float_button.setToolTip(self.owner.t("panel_dock" if floating else "panel_float"))
+        self.expand.setVisible(not floating)
 
     def refresh(self) -> None:
         pass
@@ -1378,8 +1445,10 @@ class TodayCard(Card):
         self.next.setVisible(not searching)
         self.home.setVisible(not searching and self.day != today)
         self.input.setVisible(not searching)
+        self.found = 0
         if searching:
             tasks = o.store.search_tasks(o.query)
+            self.found = len(tasks)
             self.title.setText(t("plans"))
             self.extra.setText(t("found", count=len(tasks)))
             empty = ""
@@ -1569,6 +1638,7 @@ class NotesCard(Card):
         self.save()
         o, t = self.owner, self.owner.t
         notes = o.store.notes(o.query)
+        self.found = len(notes) if o.query.strip() else 0
         self.title.setText(t("notes"))
         self.extra.setText(t("found", count=len(notes)) if o.query.strip() else "")
         self.list.blockSignals(True)
@@ -1776,6 +1846,7 @@ class CodesCard(Card):
     def refresh(self) -> None:
         o, t = self.owner, self.owner.t
         codes = o.store.codes(o.query)
+        self.found = len(codes) if o.query.strip() else 0
         self.title.setText(t("codes"))
         self.extra.setText(t("found", count=len(codes)) if o.query.strip() else "")
         self.list.set_rows([CodeRow(self, code) for code in codes], "" if o.query.strip() else t("no_codes"))
@@ -1920,6 +1991,7 @@ class ClipsCard(Card):
         o, t = self.owner, self.owner.t
         self.dirty = False
         clips = o.store.clips(o.query)
+        self.found = len(clips) if o.query.strip() else 0
         keeping = bool(o.settings.get("keep_copies"))
         self.title.setText(t("clipboard"))
         if o.query.strip():
@@ -1951,23 +2023,269 @@ class ClipsCard(Card):
             self.refresh_later()
 
 
-# ---------------------------------------------------------------- the window
+class ClickLabel(QLabel):
+    """A label that can be clicked (Quick view's little pictures open their file)."""
+    clicked = Signal()
 
-def make_splitter(orientation: Qt.Orientation, *widgets: QWidget) -> QSplitter:
-    splitter = QSplitter(orientation)
-    splitter.setChildrenCollapsible(False)
-    splitter.setHandleWidth(10)
-    for widget in widgets:
-        splitter.addWidget(widget)
-    return splitter
+    def mousePressEvent(self, event):
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+
+
+SHOT_SIZE = QSize(96, 60)                  # Quick view's little pictures, as shown
+
+
+class ShotRow(Row):
+    """One picture, video or GIF in Quick view: a little picture of it (a click opens it), what it is and when, its
+    type, size and how big the file is, and buttons to copy it, show it in its folder or move it to the Recycle Bin."""
+
+    def __init__(self, card: "QuickCard", shot):
+        super().__init__()
+        self.card, self.owner, self.shot = card, card.owner, shot
+        o, t = self.owner, self.owner.t
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 5, 4, 5)
+        layout.setSpacing(10)
+        self.picture = ClickLabel()
+        self.picture.setObjectName("thumb")
+        self.picture.setFixedSize(SHOT_SIZE + QSize(2, 2))
+        self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.picture.setPixmap(card.thumb_pixmap(shot))
+        self.picture.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.picture.setToolTip(t("quick_open"))
+        self.picture.clicked.connect(lambda: card.open(shot))
+        layout.addWidget(self.picture)
+        texts = QVBoxLayout()
+        texts.setContentsMargins(0, 0, 0, 0)
+        texts.setSpacing(2)
+        self.name = ElidedLabel()
+        self.name.set_full(card.title_of(shot))
+        self.name.setFont(o.fonts.ui(o.lang, 10))
+        self.name.setAlignment(lead_alignment())
+        self.details = ElidedLabel("muted")
+        self.details.set_full(card.details_of(shot))
+        self.details.setFont(o.fonts.ui(o.lang, 8.5))
+        self.details.setAlignment(lead_alignment())
+        texts.addStretch(1)
+        texts.addWidget(self.name)
+        texts.addWidget(self.details)
+        texts.addStretch(1)
+        layout.addLayout(texts, 1)
+        self.copy = icon_button(G["copy"], t("copy"))
+        self.copy.clicked.connect(lambda: card.copy(shot))
+        self.folder = icon_button(G["folder"], t("quick_folder"))
+        self.folder.clicked.connect(lambda: card.show_in_folder(shot))
+        self.remove = icon_button(G["delete"], t("quick_delete"))
+        self.remove.clicked.connect(lambda: card.delete(shot["id"]))
+        for button in (self.copy, self.folder, self.remove):
+            layout.addWidget(button)
+        self.setToolTip(plain_tip(shot["path"]))
+
+    def mouseDoubleClickEvent(self, event):
+        self.card.open(self.shot)
+
+
+class QuickCard(Card):
+    """Quick view: draw mode's pictures (saved or copied), videos and GIFs, and pictures copied anywhere
+    (Win+Shift+S, Copy image in a browser), newest first. A copied picture is kept as a file in the data folder's
+    quick\\ folder (the newest 50, like the Clipboard list; older ones go to the Recycle Bin); the others stay where
+    they were saved. A file deleted or moved outside T-Notes leaves the list. Delete and Clean all move the files to
+    the Recycle Bin."""
+
+    def __init__(self, owner: "TNotes"):
+        super().__init__(owner, "quick", G["quick"])
+        self.clear = icon_button(G["delete"])
+        self.clear.clicked.connect(self.clear_all)
+        self.tools.addWidget(self.clear)
+        self.list = RowList()
+        self.box.addWidget(self.list, 1)
+        self.dirty = False
+        self._pixmaps: dict[tuple[int, float], QPixmap] = {}
+
+    def retranslate(self) -> None:
+        super().retranslate()
+        self.title.setText(self.owner.t("quick"))
+        self.clear.setToolTip(self.owner.t("quick_clear_all"))
+
+    def refresh(self) -> None:
+        o, t = self.owner, self.owner.t
+        self.dirty = False
+        shots = []
+        for shot in o.store.shots(o.query):
+            if Path(shot["path"]).exists():
+                shots.append(shot)
+            else:
+                o.store.delete_shot(shot["id"])          # deleted or moved outside T-Notes
+        searching = bool(o.query.strip())
+        self.found = len(shots) if searching else 0
+        self.title.setText(t("quick"))
+        self.extra.setText(t("found", count=len(shots)) if searching else "")
+        self.clear.setVisible(bool(shots) and not searching)
+        self.list.set_rows([ShotRow(self, shot) for shot in shots], "" if searching else t("quick_empty"))
+
+    # what a row shows
+    def thumb_pixmap(self, shot) -> QPixmap:
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        ratio = screen.devicePixelRatio() if screen else 1.0
+        key = (shot["id"], ratio)
+        if key in self._pixmaps:
+            return self._pixmaps[key]
+        size = QSize(round(SHOT_SIZE.width() * ratio), round(SHOT_SIZE.height() * ratio))
+        pixmap = QPixmap(size)
+        pixmap.fill(QColor("#141519"))
+        p = QPainter(pixmap)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        image = QImage.fromData(bytes(shot["thumb"] or b""))
+        if not image.isNull():
+            image = image.scaled(size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            p.drawImage((size.width() - image.width()) // 2, (size.height() - image.height()) // 2, image)
+        else:
+            glyph = glyph_pixmap(G["quick"], round(28 * ratio), GREY)
+            p.drawPixmap((size.width() - glyph.width()) // 2, (size.height() - glyph.height()) // 2, glyph)
+        if shot["kind"] in ("video", "gif"):          # a little label: ▶ 0:12 or GIF
+            seconds = round(shot["seconds"] or 0)
+            text = f"▶ {seconds // 60}:{seconds % 60:02d}" if shot["kind"] == "video" else "GIF"
+            font = QFont(UI_FAMILY)
+            font.setPixelSize(round(10 * ratio))
+            font.setWeight(QFont.Weight.DemiBold)
+            p.setFont(font)
+            box = p.fontMetrics().boundingRect(text).adjusted(round(-5 * ratio), round(-2 * ratio),
+                                                               round(5 * ratio), round(2 * ratio))
+            box.moveTo(round(4 * ratio), size.height() - box.height() - round(4 * ratio))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, 175))
+            p.drawRoundedRect(box, 4 * ratio, 4 * ratio)
+            p.setPen(QColor(WHITE))
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+        p.end()
+        pixmap.setDevicePixelRatio(ratio)
+        self._pixmaps[key] = pixmap
+        return pixmap
+
+    def title_of(self, shot) -> str:
+        o = self.owner
+        name = {"video": "quick_video", "gif": "quick_gif"}.get(shot["kind"]) \
+            or ("quick_copied_picture" if shot["origin"] == "clipboard" else "quick_screenshot")
+        return f"{o.t(name)}  ·  {o.when(shot['at'])}"
+
+    def details_of(self, shot) -> str:
+        path = Path(shot["path"])
+        parts = [path.suffix[1:].upper() or shot["kind"].upper()]
+        if shot["kind"] == "picture":
+            parts.append(f"{shot['width']} × {shot['height']}")
+        else:
+            seconds = round(shot["seconds"] or 0)
+            parts.append(f"{seconds // 60}:{seconds % 60:02d}")
+        try:
+            size = path.stat().st_size
+            parts.append(f"{size / 1024:.0f} KB" if size < 1024 * 1024 else f"{size / 1024 / 1024:.1f} MB")
+        except OSError:
+            pass
+        return "  ·  ".join(parts)
+
+    # what its buttons do
+    def open(self, shot) -> None:
+        path = Path(shot["path"])
+        if not path.exists():
+            self.owner.toast(self.owner.t("quick_missing"))
+            self.refresh_later()
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def copy(self, shot) -> None:
+        self.owner.copy_shot(shot)
+
+    def show_in_folder(self, shot) -> None:
+        path = Path(shot["path"])
+        if not path.exists():
+            self.owner.toast(self.owner.t("quick_missing"))
+            self.refresh_later()
+            return
+        if IS_WINDOWS:
+            subprocess.Popen(f'explorer.exe /select,"{path}"')         # the folder, with the file chosen
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+    def delete(self, shot_id: int) -> None:
+        o = self.owner
+        shot = o.store.shot(shot_id)
+        if shot is None:
+            return
+        gone, where = pictures.to_recycle_bin(Path(shot["path"]))
+        if not gone:
+            o.toast(o.t("quick_trash_failed", error=where), 6000)
+            return
+        o.trashed(where)
+        o.store.delete_shot(shot_id)
+        o.toast(o.t("quick_trashed"))
+        self.refresh_later()
+
+    def clear_all(self) -> None:
+        o = self.owner
+        shots = o.store.shots()
+        if not shots or not ask(o, o.t("quick_confirm_clear", count=len(shots)), o.t("quick_clear_all")):
+            return
+        moved, problem = 0, ""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            for shot in shots:
+                gone, where = pictures.to_recycle_bin(Path(shot["path"]))
+                if gone:
+                    o.trashed(where)
+                    o.store.delete_shot(shot["id"])
+                    moved += 1
+                else:
+                    problem = problem or where
+        finally:
+            QApplication.restoreOverrideCursor()
+        o.toast(o.t("quick_trash_failed", error=problem) if problem else o.t("quick_trashed_many", count=moved),
+                6000)
+        self.refresh_later()
+
+
+# ---------------------------------------------------------------- the window: panels that move
+
+PANEL_ORDER = ("today", "notes", "quick", "clips", "codes")     # the ⋯ menu's order
+PANEL_NAMES = {"today": "today", "notes": "notes", "quick": "quick", "clips": "clipboard", "codes": "codes"}
+PANELS_VERSION = 1                                             # of the saved panel layout
+
+
+class Panel(QDockWidget):
+    """A card as a panel that moves. Its title row is the handle: dragged, it moves the panel to another place in
+    the window, onto another panel (they share the place, as tabs) or out of the window (a window of its own); a
+    double-click on it does that too, and back. A closed panel opens again from the ⋯ menu."""
+
+    def __init__(self, card: Card):
+        super().__init__()
+        self.card = card
+        card.panel = self
+        self.setObjectName(f"panel-{card.name}")
+        self.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable
+                         | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+                         | QDockWidget.DockWidgetFeature.DockWidgetClosable)
+        self.setTitleBarWidget(card.head)
+        self.setWidget(card)
+        self.topLevelChanged.connect(card.show_floating)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.isFloating():       # as in the window: Esc hides T-Notes
+            self.card.owner.hide_window()
+            return
+        super().keyPressEvent(event)
 
 
 class MainWindow(QWidget):
     def __init__(self, owner: "TNotes"):
         super().__init__()
         self.owner = owner
-        self.expanded = ""
-        self._states: list[QByteArray] | None = None
+        self.expanded = ""                                   # the panel shown alone, if one is
+        self._before_expand: QByteArray | None = None        # the layout before that
+        self._hidden_with_window: list[Panel] = []           # panel windows away while T-Notes is hidden
+        self._default_sizes = False                          # the default layout's sizes, once the window has its own
         self._touched = False
         self.setObjectName("main")
         self.setWindowTitle(APP_NAME)
@@ -1989,6 +2307,9 @@ class MainWindow(QWidget):
         name.setFont(font)
         self.hint = QLabel()
         self.hint.setObjectName("chip")
+        self.found_box = QHBoxLayout()                       # while searching: closed panels that have matches
+        self.found_box.setSpacing(4)
+        self.found_chips: list[QToolButton] = []
         self.search = LineEdit()
         self.search.setObjectName("search")
         self.search.setClearButtonEnabled(True)
@@ -2011,6 +2332,7 @@ class MainWindow(QWidget):
         head.addSpacing(10)
         head.addWidget(self.hint)
         head.addStretch(1)
+        head.addLayout(self.found_box)
         head.addWidget(self.update_button)
         head.addSpacing(4)
         head.addWidget(self.search)
@@ -2019,17 +2341,25 @@ class MainWindow(QWidget):
         head.addWidget(self.menu_button)
         outer.addLayout(head)
 
+        # The panels live in a QMainWindow inside this window (it does the moving, the tabs and the panel windows).
+        self.panels = QMainWindow()
+        self.panels.setObjectName("panels")
+        self.panels.setWindowFlags(Qt.WindowType.Widget)
+        self.panels.setDockNestingEnabled(True)
+        self.panels.setDockOptions(QMainWindow.DockOption.AnimatedDocks | QMainWindow.DockOption.AllowNestedDocks
+                                   | QMainWindow.DockOption.AllowTabbedDocks)
+        self.panels.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
         self.today = TodayCard(owner)
         self.notes = NotesCard(owner)
-        self.codes = CodesCard(owner)
+        self.quick = QuickCard(owner)
         self.clips = ClipsCard(owner)
-        self.cards: list[Card] = [self.today, self.notes, self.codes, self.clips]
-        self.left = make_splitter(Qt.Orientation.Vertical, self.today, self.notes)
-        self.right = make_splitter(Qt.Orientation.Vertical, self.codes, self.clips)
-        self.split = make_splitter(Qt.Orientation.Horizontal, self.left, self.right)
-        for splitter in (self.split, self.left, self.right, self.notes.split):
-            splitter.splitterMoved.connect(lambda *args: self.save_layout())
-        outer.addWidget(self.split, 1)
+        self.codes = CodesCard(owner)
+        self.cards: list[Card] = [self.today, self.notes, self.quick, self.clips, self.codes]
+        self.docks: dict[str, Panel] = {card.name: Panel(card) for card in self.cards}
+        for dock in self.docks.values():
+            dock.visibilityChanged.connect(lambda visible: self.update_found())
+        self.notes.split.splitterMoved.connect(lambda *args: self.save_layout())
+        outer.addWidget(self.panels, 1)
 
         self.toast = QLabel(self)
         self.toast.setObjectName("toast")
@@ -2054,6 +2384,9 @@ class MainWindow(QWidget):
         self.set_update_state(o.update_state)
         for card in self.cards:
             card.retranslate()
+        for name, dock in self.docks.items():
+            dock.setWindowTitle(f"{t(PANEL_NAMES[name])} - {APP_NAME}")
+        self.update_found()
 
     def set_update_state(self, state: str | None) -> None:
         """The blue button next to the search box: "available" (click to install), "installing" or "restart"."""
@@ -2066,26 +2399,160 @@ class MainWindow(QWidget):
             self.update_button.setEnabled(state != "installing")
             self.update_button.setToolTip(o.t("upd_restart_needed" if state == "restart" else "upd_notify"))
 
-    # ---- one card or all four
+    # ---- the panels: where they are, open or closed, one alone, or a window of their own
+    def default_panels(self) -> None:
+        """Today and Notes on one side, Quick view and Clipboard on the other (sides swapped in Uyghur and Arabic);
+        Codes closed, and a window of its own when it opens."""
+        host, d = self.panels, self.docks
+        if self.expanded:
+            self.expanded, self._before_expand = "", None
+            for card in self.cards:
+                card.show_expanded(False)
+            self.owner.settings.set("expanded", "")
+        rtl = self.owner.lang in RTL_LANGUAGES
+        first, second = Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea
+        if rtl:
+            first, second = second, first
+        for dock in d.values():
+            host.removeDockWidget(dock)
+            dock.setFloating(False)
+        host.addDockWidget(first, d["today"])
+        host.splitDockWidget(d["today"], d["notes"], Qt.Orientation.Vertical)
+        host.addDockWidget(second, d["quick"])
+        host.splitDockWidget(d["quick"], d["clips"], Qt.Orientation.Vertical)
+        host.addDockWidget(second, d["codes"])
+        for name in ("today", "notes", "quick", "clips"):
+            d[name].show()
+        codes = d["codes"]
+        codes.setFloating(True)
+        codes.hide()
+        size, centre = QSize(440, 520), self.geometry().center()
+        codes.setGeometry(QRect(QPoint(centre.x() - size.width() // 2, centre.y() - size.height() // 2), size))
+        self._default_sizes = True
+        if self.isVisible():
+            QTimer.singleShot(0, self.default_sizes)
+        self.update_found()
+
+    def default_sizes(self) -> None:
+        """Half of the width for each side; Today a bit higher than Notes, Quick view a bit lower than Clipboard."""
+        if not self._default_sizes:
+            return
+        self._default_sizes = False
+        d, width = self.docks, self.panels.width()
+        self.panels.resizeDocks([d["today"], d["quick"]], [width // 2, width - width // 2], Qt.Orientation.Horizontal)
+        self.panels.resizeDocks([d["today"], d["notes"]], [380, 300], Qt.Orientation.Vertical)
+        self.panels.resizeDocks([d["quick"], d["clips"]], [330, 350], Qt.Orientation.Vertical)
+
+    def panel_state(self) -> QByteArray:
+        """The panels' layout as it is (with one shown alone: as it was before)."""
+        if self.expanded and self._before_expand is not None:
+            return self._before_expand
+        return self.panels.saveState(PANELS_VERSION)
+
+    def use_panel_state(self, text: str) -> bool:
+        """Puts the panels as a saved layout says (a workspace, or the last one). False when it can't be used."""
+        if self.expanded:
+            self.set_expanded("")
+        data = from_text(text) if text else QByteArray()
+        if data.isEmpty() or not self.panels.restoreState(data, PANELS_VERSION):
+            return False
+        self._default_sizes = False
+        for dock in self.docks.values():
+            dock.card.show_floating(dock.isFloating())
+        self.panels_on_screen()
+        self.update_found()
+        return True
+
+    def panels_on_screen(self) -> None:
+        """A panel window that is off every screen (one that was on a screen that is gone) comes back over T-Notes."""
+        for dock in self.docks.values():
+            if dock.isFloating() and not any(screen.availableGeometry().intersects(dock.frameGeometry())
+                                             for screen in QGuiApplication.screens()):
+                dock.move(self.geometry().center() - dock.rect().center())
+
+    def panel_open(self, name: str) -> bool:
+        dock = self.docks[name]
+        return not dock.isHidden() or dock in self._hidden_with_window
+
+    def set_panel_open(self, name: str, on: bool) -> None:
+        if on:
+            self.open_panel(name)
+        else:
+            self.close_panel(name)
+
+    def open_panel(self, name: str) -> None:
+        """From the ⋯ menu or a search button: the panel shows where it was (Codes: a window of its own at first)."""
+        dock = self.docks[name]
+        if not self.isVisible():
+            self.owner.show_window()
+        if self.expanded and self.expanded != name and not dock.isFloating():
+            self.set_expanded("")
+        dock.show()
+        dock.raise_()
+        if dock.isFloating():
+            self.panels_on_screen()
+            dock.activateWindow()
+        self.update_found()
+
+    def close_panel(self, name: str) -> None:
+        if self.expanded == name:
+            self.set_expanded("")
+        self.docks[name].hide()
+        self.update_found()
+
+    def toggle_floating(self, name: str) -> None:
+        """A window of its own, or back into the window where it was."""
+        dock = self.docks[name]
+        if self.expanded == name:
+            self.set_expanded("")
+        dock.setFloating(not dock.isFloating())
+        if dock.isFloating():
+            self.panels_on_screen()
+            dock.raise_()
+            dock.activateWindow()
+
     def toggle_expanded(self, name: str) -> None:
         self.set_expanded("" if self.expanded == name else name)
 
     def set_expanded(self, name: str) -> None:
-        if name not in ("", "today", "notes", "codes", "clips"):
+        """One panel alone in the window (its expand button), or all again as they were."""
+        dock = self.docks.get(name)
+        if dock is None or dock.isFloating() or dock.isHidden():
             name = ""
-        if name and not self.expanded:
-            self._states = [s.saveState() for s in (self.split, self.left, self.right)]
+        if name == self.expanded:
+            return
+        if self.expanded and self._before_expand is not None:
+            self.panels.restoreState(self._before_expand, PANELS_VERSION)
+        self._before_expand = None
+        if name:
+            self._before_expand = self.panels.saveState(PANELS_VERSION)
+            for other in self.docks.values():
+                if other is not dock and not other.isFloating():
+                    other.hide()
+            dock.show()
+            dock.raise_()
         self.expanded = name
         for card in self.cards:
-            card.setVisible(not name or card.name == name)
             card.show_expanded(bool(name))
-        self.left.setVisible(not name or name in ("today", "notes"))
-        self.right.setVisible(not name or name in ("codes", "clips"))
-        if not name and self._states:
-            for splitter, state in zip((self.split, self.left, self.right), self._states):
-                splitter.restoreState(state)
-            self._states = None
         self.owner.settings.set("expanded", name)
+        self.update_found()
+
+    def update_found(self) -> None:
+        """While searching: a button for each closed panel that has matches (Codes is closed at first)."""
+        o = self.owner
+        wanted = [card for card in self.cards if o.query.strip() and card.found and not self.panel_open(card.name)]
+        for chip in self.found_chips:
+            chip.hide()
+            chip.deleteLater()
+        self.found_chips = []
+        for card in wanted:
+            chip = icon_button(card.glyph, o.t("open_panel"), o.t("found_in", name=o.t(PANEL_NAMES[card.name]),
+                                                                   count=card.found), color=LIGHT_BLUE)
+            chip.setObjectName("foundChip")
+            chip.setFont(o.fonts.ui(o.lang, 9))
+            chip.clicked.connect(lambda checked=False, n=card.name: self.open_panel(n))
+            self.found_box.addWidget(chip)
+            self.found_chips.append(chip)
 
     # ---- size and place, remembered
     def save_layout(self) -> None:
@@ -2093,10 +2560,9 @@ class MainWindow(QWidget):
         if self.owner.screenshotting:
             return
         settings.set("geometry", to_text(self.saveGeometry()))
-        if not self.expanded:
-            settings.set("splits", {"main": to_text(self.split.saveState()), "left": to_text(self.left.saveState()),
-                                    "right": to_text(self.right.saveState()),
-                                    "notes": to_text(self.notes.split.saveState())})
+        settings.set("splits", {"notes": to_text(self.notes.split.saveState())})
+        if self.isVisible():          # while hidden, the panel windows are away too: the layout saved then stands
+            settings.set("panels", to_text(self.panel_state()))
 
     def restore_layout(self) -> None:
         settings = self.owner.settings
@@ -2106,11 +2572,10 @@ class MainWindow(QWidget):
             self.resize(min(1100, screen.width() - 80), min(720, screen.height() - 80))
             self.move(screen.center() - self.rect().center())
         splits = settings.get("splits") or {}
-        pairs = {"main": (self.split, [520, 520]), "left": (self.left, [380, 300]), "right": (self.right, [330, 350]),
-                 "notes": (self.notes.split, [170, 330])}
-        for key, (splitter, sizes) in pairs.items():
-            if not (splits.get(key) and splitter.restoreState(from_text(splits[key]))):
-                splitter.setSizes(sizes)
+        if not (splits.get("notes") and self.notes.split.restoreState(from_text(splits["notes"]))):
+            self.notes.split.setSizes([170, 330])
+        self.default_panels()
+        self.use_panel_state(settings.get("panels") or "")
         self.set_expanded(settings.get("expanded") or "")
 
     # ---- messages
@@ -2130,6 +2595,20 @@ class MainWindow(QWidget):
             self._touched = True
             windows_touches(self)
         super().showEvent(event)
+        if not event.spontaneous():                    # the panel windows come back with T-Notes
+            for dock in self._hidden_with_window:
+                dock.show()
+            self._hidden_with_window = []
+        if self._default_sizes:
+            QTimer.singleShot(0, self.default_sizes)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if not event.spontaneous():                    # T-Notes hides (not minimised): its panel windows go too
+            self._hidden_with_window = [dock for dock in self.docks.values()
+                                        if dock.isFloating() and not dock.isHidden()]
+            for dock in self._hidden_with_window:
+                dock.hide()
 
     def closeEvent(self, event):
         if self.owner.quitting:
@@ -2158,6 +2637,34 @@ class MainWindow(QWidget):
         super().moveEvent(event)
         if self.isVisible():
             self.save_layout()
+
+
+class WorkspaceDialog(Dialog):
+    """Saves the panels' layout as a workspace, under a name (the ⋯ menu, Workspace)."""
+
+    def __init__(self, owner: "TNotes", name: str):
+        t = owner.t
+        super().__init__(owner, t("workspace_save_title"))
+        self.setMinimumWidth(400)
+        self.add_text(t("workspace_save_text"))
+        self.name = self.add_field(t("workspace_name"), value=name)
+        self.name.setMaxLength(40)
+        self.name.selectAll()
+        self.body.addWidget(self.err)
+        self.add_buttons(t("save"), t("cancel"))
+        self.name.setFocus()
+
+    def accept(self):
+        o = self.owner
+        name = " ".join(self.name.text().split())
+        if not name:
+            self.show_error(o.t("workspace_no_name"))
+            return
+        if name in o.workspaces() and name != (o.settings.get("workspace") or "") \
+                and not ask(o, o.t("workspace_replace", name=name), o.t("save"), parent=self):
+            return
+        self.name.setText(name)
+        super().accept()
 
 
 # ---------------------------------------------------------------- the app
@@ -2195,6 +2702,7 @@ class TNotes(QObject):
         self._told_tray = False
         self._ignore_clipboard_until = 0.0
         self._secret_on_clipboard = ""
+        self.trash_log: list[str] = []              # a test copy: where its files went in the Recycle Bin
         self._day = dt.date.today()
         self.update_state: str | None = None    # None, "available" (on GitHub), "installing" or "restart" (on disk)
         self._update_busy = False               # a check runs in the background
@@ -2347,6 +2855,7 @@ class TNotes(QObject):
     def refresh_all(self) -> None:
         for card in self.window.cards:
             card.refresh()
+        self.window.update_found()
 
     # ---- the menu (in the tray and behind the ⋯ button)
     def _build_menu(self) -> None:
@@ -2356,6 +2865,14 @@ class TNotes(QObject):
         m.addAction(f"{t('tray_open')}  ({shortcut_label(self.settings.get('shortcut'))})", self.show_window)
         m.addAction(glyph_icon(G["draw"]), f"{t('draw')}  ({shortcut_label(self.settings.get('draw_shortcut'))})",
                     lambda: self.start_drawing(step_aside=True))
+        m.addAction(glyph_icon(G["code"]), t("codes"), lambda: self.window.open_panel("codes"))
+        panels = m.addMenu(glyph_icon(G["panels"]), t("panels"))
+        for name in PANEL_ORDER:
+            action = panels.addAction(glyph_icon(self.window.docks[name].card.glyph), t(PANEL_NAMES[name]))
+            action.setCheckable(True)
+            action.setChecked(self.window.panel_open(name))
+            action.toggled.connect(lambda on, n=name: self.window.set_panel_open(n, on))
+        self._workspace_menu(m.addMenu(t("workspace")))
         m.addSeparator()
         languages = m.addMenu(t("language"))
         group = QActionGroup(languages)
@@ -2375,6 +2892,14 @@ class TNotes(QObject):
         action.setCheckable(True)
         action.setChecked(bool(self.settings.get("keep_copies")))
         action.toggled.connect(self.set_keep_copies)
+        types = m.addMenu(t("picture_type"))
+        group = QActionGroup(types)
+        for kind in pictures.TYPES:
+            action = types.addAction(t(f"picture_{kind}"))
+            action.setCheckable(True)
+            action.setChecked(kind == self.picture_type())
+            group.addAction(action)
+            action.triggered.connect(lambda checked=False, k=kind: self.set_picture_type(k))
         m.addAction(t("change_shortcut"), self.change_shortcut)
         if self.vault.has_pin():
             m.addAction(t("pin_change"), self.change_pin)
@@ -2384,6 +2909,71 @@ class TNotes(QObject):
         version = m.addAction(t("version", version=self._version_text))
         version.setEnabled(False)
         m.addAction(t("quit"), self.quit)
+
+    def _workspace_menu(self, menu: QMenu) -> None:
+        """Default, the saved workspaces (the one in use is ticked), save as new, delete."""
+        t = self.t
+        saved = self.workspaces()
+        current = self.settings.get("workspace") or ""
+        group = QActionGroup(menu)
+        for name in [""] + sorted(saved, key=str.casefold):
+            action = menu.addAction(name or t("workspace_default"))
+            action.setCheckable(True)
+            action.setChecked(name == (current if current in saved else ""))
+            group.addAction(action)
+            action.triggered.connect(lambda checked=False, n=name: self.use_workspace(n))
+        menu.addSeparator()
+        menu.addAction(t("workspace_save"), self.save_workspace)
+        if saved:
+            remove = menu.addMenu(t("workspace_delete"))
+            for name in sorted(saved, key=str.casefold):
+                remove.addAction(name, lambda n=name: self.delete_workspace(n))
+
+    # ---- workspaces: the panels' layout, saved under a name
+    def workspaces(self) -> dict[str, str]:
+        saved = self.settings.get("workspaces")
+        return {str(k): v for k, v in saved.items() if isinstance(v, str)} if isinstance(saved, dict) else {}
+
+    def use_workspace(self, name: str) -> None:
+        """A saved workspace, or "" for the default layout."""
+        w = self.window
+        if not w.isVisible():
+            self.show_window()
+        saved = self.workspaces()
+        if name and name in saved and w.use_panel_state(saved[name]):
+            self.settings.set("workspace", name)
+        else:
+            w.default_panels()
+            self.settings.set("workspace", "")
+        w.save_layout()
+
+    def save_workspace(self, name: str | None = None) -> None:
+        """Saves the layout as it is under a name (asked for; the tests give it)."""
+        self.show_window()
+        if name is None:
+            current = self.settings.get("workspace") or ""
+            suggestion, number = current or self.t("workspace_new"), 2
+            while not current and suggestion in self.workspaces():
+                suggestion, number = f"{self.t('workspace_new')} {number}", number + 1
+            dialog = WorkspaceDialog(self, suggestion)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            name = dialog.name.text()
+        saved = dict(self.workspaces())
+        saved[name] = to_text(self.window.panel_state())
+        self.settings.set("workspaces", saved)
+        self.settings.set("workspace", name)
+        self.toast(self.t("workspace_saved", name=name))
+
+    def delete_workspace(self, name: str) -> None:
+        if name not in self.workspaces() or not ask(self, self.t("workspace_confirm_delete", name=name),
+                                                     self.t("delete")):
+            return
+        saved = dict(self.workspaces())
+        saved.pop(name, None)
+        self.settings.set("workspaces", saved)
+        if self.settings.get("workspace") == name:
+            self.settings.set("workspace", "")
 
     def set_autostart(self, on: bool) -> None:
         try:
@@ -2435,6 +3025,8 @@ class TNotes(QObject):
         self.check_day()
         if self.window.clips.dirty:
             self.window.clips.refresh()
+        if self.window.quick.dirty:
+            self.window.quick.refresh()
         if w.isMinimized():
             w.showNormal()
         w.show()
@@ -2596,13 +3188,15 @@ class TNotes(QObject):
 
     def recording_saved(self, path: str, kind: str) -> None:
         """A video or GIF is saved: it goes on the clipboard as a file (to paste into a chat, an email or a folder),
-        and T-Notes says where it is."""
+        into Quick view, and T-Notes says where it is."""
         self.last_recording = path
         log(f"{kind} saved: {path}")
+        r = self._recorder
+        self.add_shot(path, kind, "recorded", seconds=r.seconds if r else 0.0, size=tuple(r.size) if r else (0, 0),
+                      thumb=r.thumb if r else b"")
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(path)])
-        self._ignore_clipboard_until = time.monotonic() + 1.0
-        QGuiApplication.clipboard().setMimeData(mime)
+        self.set_clipboard(mime)
         self._tell(self.t("rec_saved_video" if kind == "video" else "rec_saved_gif", path=draw.short_path(Path(path))))
 
     def recording_failed(self, error: str) -> None:
@@ -2614,6 +3208,99 @@ class TNotes(QObject):
             self.drawing.notify(text, 7000)
         else:
             self.toast(text, 7000)
+
+    # ---- pictures: draw mode's Save and Copy, the picture type, and Quick view (QuickCard)
+    def picture_type(self) -> str:
+        kind = self.settings.get("picture_type")
+        return kind if kind in pictures.TYPES else "png"
+
+    def set_picture_type(self, kind: str) -> None:
+        if kind not in pictures.TYPES:
+            return
+        if self.drawing is not None:
+            self.drawing.set_picture_type(kind)          # it also says so, and updates its save buttons' tips
+        else:
+            self.settings.set("picture_type", kind)
+
+    def quick_folder(self) -> Path:
+        """Where Quick view keeps copied pictures: quick\\ in the data folder."""
+        return HOME / "quick"
+
+    def save_picture(self, image: QImage) -> Path:
+        """Draw mode's Save: into Pictures\\T-Notes as the picture type says, and into Quick view."""
+        path = pictures.save(image, Path(self.pictures_folder()), time.strftime("T-Notes %Y-%m-%d %H.%M.%S"),
+                             self.picture_type())
+        log(f"picture saved: {path.name}")
+        self.add_shot(path, "picture", "saved", image=image)
+        return path
+
+    def copy_picture(self, image: QImage) -> None:
+        """Draw mode's Copy: the picture goes on the clipboard, and a moment later into Quick view."""
+        mime = QMimeData()
+        mime.setImageData(image)
+        self.set_clipboard(mime)
+        after(self, 60, lambda: self.keep_picture(image, "copied"))
+
+    def keep_copied_picture(self) -> None:
+        """A picture copied anywhere (Win+Shift+S, Copy image): into Quick view, unless it is the same as the last."""
+        image = QGuiApplication.clipboard().image()
+        if image.isNull() or image.width() * image.height() > 64_000_000:
+            return
+        flat = image.convertToFormat(QImage.Format.Format_ARGB32)    # (kept in a name while its pixels are read)
+        digest = hashlib.sha1(bytes(flat.constBits())).hexdigest()
+        if digest != self.store.newest_copy_digest():
+            self.keep_picture(image, "clipboard", digest)
+
+    def keep_picture(self, image: QImage, origin: str, digest: str = "") -> None:
+        """A copied picture as a file in quick\\ (as the picture type says) and in Quick view. Only the newest
+        copies are kept (as many as copied texts); older ones go to the Recycle Bin."""
+        try:
+            path = pictures.save(image, self.quick_folder(), time.strftime("Copied %Y-%m-%d %H.%M.%S"),
+                                 self.picture_type())
+        except OSError as error:
+            log(f"copied picture not kept: {error}")
+            return
+        self.add_shot(path, "picture", origin, image=image, digest=digest)
+        for shot in self.store.extra_copies(self.settings.get("clip_limit")):
+            gone, where = pictures.to_recycle_bin(Path(shot["path"]))
+            if gone:
+                self.trashed(where)
+                self.store.delete_shot(shot["id"])
+            else:
+                log(f"an old copied picture didn't go to the Recycle Bin: {where}")
+
+    def add_shot(self, path, kind: str, origin: str, image: QImage | None = None, seconds: float = 0.0,
+                 size: tuple = (0, 0), thumb: bytes = b"", digest: str = "") -> None:
+        if image is not None:
+            size = (image.width(), image.height())
+            thumb = thumb or pictures.thumbnail(image)
+        self.store.add_shot(str(path), kind, origin, size[0], size[1], seconds, digest, thumb)
+        if self.window.isVisible():
+            self.window.quick.refresh_later()
+        else:
+            self.window.quick.dirty = True
+
+    def trashed(self, where: str) -> None:
+        """A file went to the Recycle Bin (a test copy remembers where, so its tests can clear it away again)."""
+        if TEST and where:
+            self.trash_log.append(where)
+
+    def copy_shot(self, shot) -> None:
+        """Quick view's copy button: the file (to paste in a chat, an email or a folder), and a picture as a picture
+        too (to paste in Paint or a document)."""
+        path = Path(shot["path"])
+        if not path.exists():
+            self.toast(self.t("quick_missing"))
+            self.window.quick.refresh_later()
+            return
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
+        if shot["kind"] == "picture":
+            image = QImage(str(path))
+            if not image.isNull():
+                mime.setImageData(image)
+        self.set_clipboard(mime)
+        self.toast(self.t("quick_copied"))
 
     def screen_picture(self, window: QWidget) -> QPixmap:
         """The screen under draw mode as it is now (after mouse mode; draw mode's own windows have stepped aside)."""
@@ -2644,9 +3331,16 @@ class TNotes(QObject):
         self.window.codes.refresh_lock()
         return True
 
+    def set_clipboard(self, mime: QMimeData) -> None:
+        """Every copy T-Notes makes: it doesn't go in T-Notes' own lists. A test copy marks it private too, so a
+        real T-Notes running at the same time (and Win+V history) doesn't keep the tests' copies."""
+        if TEST:
+            mark_private(mime)
+        self._ignore_clipboard_until = time.monotonic() + 1.0
+        QGuiApplication.clipboard().setMimeData(mime)
+
     def copy_text(self, text: str, secret: bool = False) -> None:
-        self._ignore_clipboard_until = time.monotonic() + 1.0      # T-Notes' own copies don't go in the list
-        QGuiApplication.clipboard().setMimeData(clipboard_mime(text, secret))
+        self.set_clipboard(clipboard_mime(text, secret))
         if secret:
             self._secret_on_clipboard = text
             self._clear_timer.start(SECRET_CLEAR_MS)
@@ -2666,7 +3360,13 @@ class TNotes(QObject):
         if time.monotonic() < self._ignore_clipboard_until:
             return
         mime = QGuiApplication.clipboard().mimeData()
-        if mime is None or not mime.hasText() or is_private(mime):
+        if mime is None or is_private(mime):
+            return
+        kind = clipboard_kind(mime)
+        if kind == "picture":                        # Win+Shift+S, Copy image: it goes in Quick view
+            self.keep_copied_picture()
+            return
+        if kind != "text":
             return
         text = mime.text()
         if not text.strip() or len(text) > CLIP_MAX_CHARS:
@@ -3051,6 +3751,110 @@ class TNotes(QObject):
             for dialog in dialogs:
                 dialog.reject()
             return {"closed": len(dialogs)}
+        if name == "accept_dialogs":                     # as if OK / Save / the yes button was clicked
+            dialogs = self.open_dialogs()
+            for dialog in dialogs:
+                dialog.accept()
+            return {"accepted": len(dialogs)}
+        if name == "quick":                              # Quick view: what it keeps and what its rows show
+            rows = [w.quick.list.rows.itemAt(i).widget() for i in range(w.quick.list.rows.count() - 1)]
+            rows = [row for row in rows if isinstance(row, ShotRow)]
+            mime = QGuiApplication.clipboard().mimeData()
+            image = QGuiApplication.clipboard().image()
+            return {"shots": [[shot["path"], shot["kind"], shot["origin"], shot["width"], shot["height"],
+                               round(shot["seconds"], 2), len(shot["thumb"] or b"")] for shot in self.store.shots()],
+                    "rows": [[row.name.full(), row.details.full()] for row in rows],
+                    "boxes": [{"row": screen_pixels(row), "picture": screen_pixels(row.picture),
+                               "copy": screen_pixels(row.copy), "delete": screen_pixels(row.remove)} for row in rows],
+                    "clear": screen_pixels(w.quick.clear) if w.quick.clear.isVisible() else None,
+                    "trashed": self.trash_log, "picture_type": self.picture_type(),
+                    "clipboard": [url.toLocalFile() for url in mime.urls()] if mime else [],
+                    "clipboard_image": [image.width(), image.height()], "toast": w.toast.text()
+                    if w.toast.isVisible() else ""}
+        if name == "quick_do":                           # "quick_do copy 0", "delete 0", "clear" (asks first)
+            action, _, number = arg.partition(" ")
+            shots = self.store.shots()
+            if action == "clear":
+                QTimer.singleShot(0, w.quick.clear_all)
+            elif action == "copy":
+                w.quick.copy(shots[int(number)])
+            elif action == "delete":
+                w.quick.delete(shots[int(number)]["id"])
+            else:
+                return {"error": f"unknown {action}"}
+            return {"ok": True}
+        if name == "clipboard_kind":                     # how T-Notes would read what is on the clipboard now
+            mime = QGuiApplication.clipboard().mimeData()
+            return {"kind": clipboard_kind(mime), "private": bool(mime is not None and is_private(mime))}
+        if name == "picture_type":
+            self.set_picture_type(arg)
+            return {"ok": self.picture_type() == arg}
+        if name == "panels":                             # where each panel is, and the workspaces
+            host = w.panels
+            return {"expanded": w.expanded, "workspace": self.settings.get("workspace") or "",
+                    "workspaces": sorted(self.workspaces()), "found": [chip.text() for chip in w.found_chips],
+                    "found_boxes": [screen_pixels(chip) for chip in w.found_chips],
+                    "host": screen_pixels(host),
+                    "panels": {n: {"open": w.panel_open(n), "floating": d.isFloating(), "visible": d.isVisible(),
+                                   "area": host.dockWidgetArea(d).name, "box": screen_pixels(d),
+                                   "head": screen_pixels(d.card.head), "title": screen_pixels(d.card.title),
+                                   "tabs": sorted(o.objectName() for o in host.tabifiedDockWidgets(d)),
+                                   "window": int(d.winId()) if d.isFloating() and d.isVisible() else 0,
+                                   "float_button": screen_pixels(d.card.float_button),
+                                   "close_button": screen_pixels(d.card.close_button)}
+                               for n, d in w.docks.items()}}
+        if name == "panel":                              # "panel codes open|close|float|dock|alone"
+            panel, _, action = arg.partition(" ")
+            if action == "open":
+                w.open_panel(panel)
+            elif action == "close":
+                w.close_panel(panel)
+            elif action in ("float", "dock"):
+                if w.docks[panel].isFloating() != (action == "float"):
+                    w.toggle_floating(panel)
+            elif action == "alone":
+                w.set_expanded(panel)
+            else:
+                return {"error": f"unknown {action}"}
+            return {"ok": True}
+        if name == "workspace":                          # "workspace save NAME" / "use NAME" ("" = default) /
+            action, _, title = arg.partition(" ")        # "delete NAME" and "dialog" (both ask, a moment later)
+            if action == "save":
+                self.save_workspace(title)
+            elif action == "use":
+                self.use_workspace(title)
+            elif action == "delete":
+                QTimer.singleShot(0, lambda: self.delete_workspace(title))
+            elif action == "dialog":
+                QTimer.singleShot(0, self.save_workspace)
+            else:
+                return {"error": f"unknown {action}"}
+            return {"ok": True}
+        if name == "menu":                               # the ⋯ menu (also the tray's), as it would open now
+            self._build_menu()
+
+            def entries(menu: QMenu) -> list:
+                out = []
+                for action in menu.actions():
+                    if action.isSeparator():
+                        continue
+                    item = {"text": action.text(), "checked": action.isChecked() if action.isCheckable() else None}
+                    if action.menu() is not None:
+                        item["menu"] = entries(action.menu())
+                    out.append(item)
+                return out
+            return {"menu": entries(self.menu)}
+        if name == "menu_do":                            # "menu_do Workspace>Default": as if it was clicked
+            self._build_menu()
+            menu, found = self.menu, None
+            for part in arg.split(">"):
+                found = next((a for a in menu.actions() if a.text() == part), None)
+                if found is None:
+                    return {"error": f"no menu item {part}"}
+                if found.menu() is not None:
+                    menu = found.menu()
+            QTimer.singleShot(0, found.trigger)
+            return {"ok": True}
         if name == "hide":
             self.hide_window()
             return {"ok": True}
@@ -3091,6 +3895,46 @@ class TNotes(QObject):
         for text in ("https://example.com/wedding-music", "ئەتە سائەت 10 دا ئۇچرىشىمىز",
                      "Meeting with the couple at 3 pm", "pip install -r requirements.txt"):
             s.add_clip(text, 50)
+        self.demo_shots()
+
+    def demo_shots(self) -> None:
+        """Quick view's sample: a drawing, a copied photo, a video and a GIF (made-up pictures, in the test folder)."""
+        folder = self.quick_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+
+        def picture(top: str, bottom: str, strokes: bool) -> QImage:
+            image = QImage(1600, 900, QImage.Format.Format_RGB32)
+            p = QPainter(image)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            gradient = QLinearGradient(0, 0, 0, 900)
+            gradient.setColorAt(0, QColor(top))
+            gradient.setColorAt(1, QColor(bottom))
+            p.fillRect(image.rect(), gradient)
+            if strokes:
+                for index, colour in enumerate(("#ff3b30", "#0a84ff", "#34c759")):
+                    p.setPen(QPen(QColor(colour), 14, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    p.drawLine(260, 230 + index * 190, 1340, 330 + index * 150)
+            else:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor("#ffd27a"))
+                p.drawEllipse(QPointF(1150, 330), 130, 130)
+                p.setBrush(QColor("#1d3b2a"))
+                p.drawPolygon(QPolygonF([QPointF(0, 900), QPointF(520, 430), QPointF(980, 900)]))
+                p.drawPolygon(QPolygonF([QPointF(620, 900), QPointF(1180, 520), QPointF(1600, 900)]))
+            p.end()
+            return image
+
+        board = picture("#ffffff", "#f1f2f6", True)
+        photo = picture("#f08a5d", "#3b1d4f", False)
+        frame = picture("#16324f", "#3b1d4f", True)
+        for path, kind, origin, image, seconds in (
+                (folder / "Sample video.mp4", "video", "recorded", frame, 74.0),
+                (folder / "Sample animation.gif", "gif", "recorded", board, 4.8),
+                (pictures.save(photo, folder, "Copied sample", "jpg"), "picture", "clipboard", photo, 0.0),
+                (pictures.save(board, folder, "T-Notes sample", "png"), "picture", "saved", board, 0.0)):
+            if kind != "picture":
+                path.write_bytes(bytes(1_300_000 if kind == "video" else 420_000))     # stand-ins for the files
+            self.add_shot(path, kind, origin, image=image, seconds=seconds)
 
     def take_screenshots(self, folder: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
@@ -3115,6 +3959,7 @@ class TNotes(QObject):
             w.search.clear()
             self.search_now()
             w.set_expanded("")
+            w.default_panels()                     # the sides as the language reads
             w.notes.list.setCurrentRow(1)
             grab(w, f"main-{code}")
         for code in ("en", "ug"):
@@ -3169,7 +4014,7 @@ class TNotes(QObject):
         canvas = draw.DrawWindow(None, screen, self, QRect(0, 0, screen.width(), screen.height()))
         canvas.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         canvas.open()
-        task, code, pen, clip = box(rows(w.today)[2]), box(rows(w.codes)[0].preview), box(w.draw_button), \
+        task, code, pen, clip = box(rows(w.today)[2]), box(rows(w.quick)[1].name), box(w.draw_button), \
             box(rows(w.clips)[1])
         side = 1 if self.lang in RTL_LANGUAGES else -1           # the arrow comes from outside the window
         edge = task.right() if side > 0 else task.left()
@@ -3186,7 +4031,7 @@ class TNotes(QObject):
         canvas.rebuild()
         self.settle()
         canvas.snapshot().save(str(folder / f"draw-{name}.png"))
-        canvas.set_crop(box(w.codes).adjusted(-14, -14, 14, 14))      # the area tool: only the Codes part
+        canvas.set_crop(box(w.docks["quick"]).adjusted(-10, -10, 10, 10))      # the area tool: only Quick view
         canvas.set_tool("crop")
         self.settle()
         canvas.snapshot().save(str(folder / f"area-{name}.png"))
