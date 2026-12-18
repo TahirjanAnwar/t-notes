@@ -419,12 +419,48 @@ class VideoFile:
 # ---------------------------------------------------------------- a Mac: the screen (CoreGraphics), the encoder (AVFoundation)
 
 def _mac():
-    """The Mac frameworks (pyobjc), loaded only when a Mac records."""
-    import AVFoundation
-    import CoreMedia
+    """The Mac frameworks (pyobjc), loaded only when a Mac records: AVFoundation's classes and constants, Quartz
+    (CoreGraphics, CoreVideo) and objc."""
     import Quartz
     import objc
-    return AVFoundation, CoreMedia, Quartz, objc
+    return avfoundation(), Quartz, objc
+
+
+_AV: dict = {}
+# AVFoundation's constants by name, with their values as Apple documents them (read from macOS itself when it can)
+AV_NAMES = {"AVFileTypeMPEG4": "public.mpeg-4", "AVMediaTypeVideo": "vide", "AVVideoCodecKey": "AVVideoCodecKey",
+            "AVVideoCodecTypeH264": "avc1", "AVVideoWidthKey": "AVVideoWidthKey",
+            "AVVideoHeightKey": "AVVideoHeightKey",
+            "AVVideoCompressionPropertiesKey": "AVVideoCompressionPropertiesKey",
+            "AVVideoAverageBitRateKey": "AverageBitRate", "AVVideoProfileLevelKey": "ProfileLevel",
+            "AVVideoProfileLevelH264HighAutoLevel": "H264_High_AutoLevel",
+            "AVVideoMaxKeyFrameIntervalKey": "MaxKeyFrameInterval"}
+
+
+def avfoundation() -> dict:
+    """AVFoundation's classes and constants, loaded straight from macOS. (pyobjc's own AVFoundation package also loads
+    its CoreMedia package, whose Intel build can't find a Swift library: "no LC_RPATH's found".) A CMTime is passed
+    as (value, timescale, flags, epoch)."""
+    if not _AV:
+        import Foundation
+        import objc
+        path = "/System/Library/Frameworks/AVFoundation.framework"
+        objc.loadBundle("AVFoundation", _AV, bundle_path=path)
+        _AV.update(AV_NAMES)
+        try:
+            objc.loadBundleVariables(Foundation.NSBundle.bundleWithPath_(path), _AV,
+                                     [(name, b"@") for name in AV_NAMES])
+        except Exception:  # noqa: BLE001 - the documented values stay
+            pass
+        # finishWritingWithCompletionHandler: takes a block with nothing in and out
+        objc.registerMetaDataForSelector(b"AVAssetWriter", b"finishWritingWithCompletionHandler:", {
+            "arguments": {2: {"callable": {"retval": {"type": b"v"}, "arguments": {0: {"type": b"^v"}}}}}})
+    return _AV
+
+
+def cm_time(seconds: float, scale: int = 600) -> tuple:
+    """A CMTime (valid, epoch 0)."""
+    return round(seconds * scale), scale, 1, 0
 
 
 def mac_display_scale(display) -> float:
@@ -445,7 +481,7 @@ class MacScreenGrab:
     CGWindowListCreateImage leaves out windows that ask not to be captured (the draw bar)."""
 
     def __init__(self, rect: tuple[int, int, int, int], size: tuple[int, int] | None = None):
-        _, _, Quartz, self.objc = _mac()
+        _, Quartz, self.objc = _mac()
         self.Q = Quartz
         x, y, width, height = rect
         self.out_width, self.out_height = size or (width, height)
@@ -517,34 +553,35 @@ class MacVideoFile:
     32-bit BGRX frames, as VideoFile does on Windows."""
 
     def __init__(self, path: str, width: int, height: int, fps: int = VIDEO_FPS):
-        AVF, self.CM, self.Q, self.objc = _mac()
+        av, self.Q, self.objc = _mac()
         import Foundation
         self.path, self.width, self.height, self.fps = path, width, height, fps
         self.last = -1
         Path(path).unlink(missing_ok=True)             # the writer won't overwrite a file
-        writer, error = AVF.AVAssetWriter.assetWriterWithURL_fileType_error_(Foundation.NSURL.fileURLWithPath_(path),
-                                                                              AVF.AVFileTypeMPEG4, None)
+        made = av["AVAssetWriter"].assetWriterWithURL_fileType_error_(Foundation.NSURL.fileURLWithPath_(path),
+                                                                       av["AVFileTypeMPEG4"], None)
+        writer = made[0] if isinstance(made, tuple) else made
         if writer is None:
-            raise RecordError(f"the video can't be written: {error}")
-        codec = getattr(AVF, "AVVideoCodecTypeH264", None) or AVF.AVVideoCodecH264
-        settings = {AVF.AVVideoCodecKey: codec, AVF.AVVideoWidthKey: width, AVF.AVVideoHeightKey: height,
-                    AVF.AVVideoCompressionPropertiesKey: {
-                        AVF.AVVideoAverageBitRateKey: max(2_000_000, int(width * height * fps * 0.1)),
-                        AVF.AVVideoProfileLevelKey: AVF.AVVideoProfileLevelH264HighAutoLevel,
-                        AVF.AVVideoMaxKeyFrameIntervalKey: fps * 2}}
-        self.input = AVF.AVAssetWriterInput.assetWriterInputWithMediaType_outputSettings_(AVF.AVMediaTypeVideo,
-                                                                                          settings)
+            raise RecordError(f"the video can't be written: {made[1] if isinstance(made, tuple) else ''}")
+        settings = {av["AVVideoCodecKey"]: av["AVVideoCodecTypeH264"], av["AVVideoWidthKey"]: width,
+                    av["AVVideoHeightKey"]: height,
+                    av["AVVideoCompressionPropertiesKey"]: {
+                        av["AVVideoAverageBitRateKey"]: max(2_000_000, int(width * height * fps * 0.1)),
+                        av["AVVideoProfileLevelKey"]: av["AVVideoProfileLevelH264HighAutoLevel"],
+                        av["AVVideoMaxKeyFrameIntervalKey"]: fps * 2}}
+        self.input = av["AVAssetWriterInput"].assetWriterInputWithMediaType_outputSettings_(av["AVMediaTypeVideo"],
+                                                                                            settings)
         self.input.setExpectsMediaDataInRealTime_(True)
         attributes = {self.Q.kCVPixelBufferPixelFormatTypeKey: self.Q.kCVPixelFormatType_32BGRA,
                       self.Q.kCVPixelBufferWidthKey: width, self.Q.kCVPixelBufferHeightKey: height}
-        self.adaptor = AVF.AVAssetWriterInputPixelBufferAdaptor.\
+        self.adaptor = av["AVAssetWriterInputPixelBufferAdaptor"].\
             assetWriterInputPixelBufferAdaptorWithAssetWriterInput_sourcePixelBufferAttributes_(self.input, attributes)
         if not writer.canAddInput_(self.input):
             raise RecordError("the Mac's video encoder refused the size")
         writer.addInput_(self.input)
         if not writer.startWriting():
             raise RecordError(f"the video can't be written: {writer.error()}")
-        writer.startSessionAtSourceTime_(self.CM.CMTimeMake(0, 600))
+        writer.startSessionAtSourceTime_(cm_time(0))
         self.writer = writer
 
     def add(self, address: int, moment: float) -> None:
@@ -573,7 +610,7 @@ class MacVideoFile:
                         target[y * row:y * row + line] = ctypes.string_at(address + y * line, line)
             finally:
                 Q.CVPixelBufferUnlockBaseAddress(buffer, 0)
-            if self.adaptor.appendPixelBuffer_withPresentationTime_(buffer, self.CM.CMTimeMake(tick, 600)):
+            if self.adaptor.appendPixelBuffer_withPresentationTime_(buffer, (tick, 600, 1, 0)):
                 self.last = tick
 
     def close(self, end: float = 0.0, keep: bool = True) -> None:
@@ -587,7 +624,7 @@ class MacVideoFile:
             Path(self.path).unlink(missing_ok=True)
             return
         if end > 0:
-            writer.endSessionAtSourceTime_(self.CM.CMTimeMake(max(self.last + 1, round(end * 600)), 600))
+            writer.endSessionAtSourceTime_((max(self.last + 1, round(end * 600)), 600, 1, 0))
         done = threading.Event()
         writer.finishWritingWithCompletionHandler_(done.set)
         done.wait(60)

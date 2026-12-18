@@ -6,10 +6,9 @@ Pillow==13.0.0
 # The Keychain, for the PIN lock of secret codes (vault.py)
 keyring==25.7.0
 # pyobjc: the bridge to macOS for the shortcuts' windows, draw mode, the clipboard's private marks (mackeys.py) and
-# recording: CoreGraphics pictures of the screen, Apple's own H.264 encoder (record.py)
+# recording: CoreGraphics pictures of the screen, Apple's own H.264 encoder (record.py loads AVFoundation straight
+# from macOS: pyobjc's AVFoundation package needs its CoreMedia package, whose Intel build doesn't load)
 pyobjc-framework-Cocoa==13.1
 pyobjc-framework-Quartz==13.1
-pyobjc-framework-AVFoundation==13.1
-pyobjc-framework-CoreMedia==13.1
 # Only for building: the .app maker
 pyinstaller==6.22.3

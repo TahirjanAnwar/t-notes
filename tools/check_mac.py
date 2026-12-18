@@ -5,7 +5,8 @@
     opens a secret, a wrong one doesn't, a changed byte is noticed
   - the login item (LaunchAgent) T-Notes would write
   - recording: a real picture of the screen through CoreGraphics (whatever the Mac allows without the Screen
-    Recording permission), a video through Apple's encoder and a GIF from made-up frames, read back afterwards
+    Recording permission), a video through Apple's encoder (AVFoundation, loaded straight from macOS) and a GIF
+    from made-up frames, read back afterwards
   - every icon has a drawing (no Windows icon font on a Mac), the clipboard's private mark, and with real windows
     (TNOTES_REAL_WINDOWS=1): draw mode's window level and keeping a window out of recordings
 
@@ -135,21 +136,21 @@ for kind, seconds in (("video", 1.5), ("gif", 1.0)):
     check(f"a {kind} from made-up frames is saved", bool(saved) and path.exists() and path.stat().st_size > 500,
           f"{failed}")
     if kind == "video" and saved:
-        import AVFoundation
-        import CoreMedia
         import Foundation
-        asset = AVFoundation.AVURLAsset.URLAssetWithURL_options_(Foundation.NSURL.fileURLWithPath_(str(path)), None)
-        tracks = asset.tracksWithMediaType_(AVFoundation.AVMediaTypeVideo)
+        av = record.avfoundation()
+        asset = av["AVURLAsset"].URLAssetWithURL_options_(Foundation.NSURL.fileURLWithPath_(str(path)), None)
+        tracks = asset.tracksWithMediaType_(av["AVMediaTypeVideo"])
         size = tracks[0].naturalSize() if tracks else None
-        length = CoreMedia.CMTimeGetSeconds(asset.duration())
+        duration = asset.duration()                                   # a CMTime: value, timescale, ...
+        length = duration[0] / duration[1] if duration[1] else 0.0
         check("... macOS reads it back: one H.264 track of 320 x 240, as long as the recording",
               size is not None and (size.width, size.height) == (320, 240) and abs(length - recorder.seconds) < 0.4,
               f"{size} {length:.2f} s, recorded {recorder.seconds:.2f} s")
     if kind == "gif" and saved:
         from PIL import Image
         with Image.open(path) as gif:
-            check("... and the GIF has its frames", gif.n_frames >= 5 and gif.size == (320, 240),
-                  f"{gif.n_frames} frames {gif.size}")
+            check("... and the GIF has both pictures (the same picture again is kept once)",
+                  gif.n_frames >= 2 and gif.size == (320, 240), f"{gif.n_frames} frames {gif.size}")
 
 # icons, the clipboard
 empty = []
@@ -159,10 +160,12 @@ for code in icons.SHAPES:
         empty.append(f"{code:04X}")
 check(f"all {len(icons.SHAPES)} icons are drawn (no Windows icon font here)", not empty, ", ".join(empty))
 check("T-Notes uses the drawings on a Mac", not tnotes.glyph_family())
-QGuiApplication.clipboard().setText("T-Notes Mac check")
+check("a secret is copied marked private, as password managers do",
+      mackeys.copy_private_text("T-Notes Mac check") and mackeys.pasteboard_private()
+      and QGuiApplication.clipboard().text() == "T-Notes Mac check", QGuiApplication.clipboard().text())
+QGuiApplication.clipboard().setText("T-Notes Mac check, not private")
 spin(0.3)
-mackeys.mark_pasteboard_private()
-check("a copy can be marked private, as password managers do", mackeys.pasteboard_private())
+check("... and an ordinary copy isn't", not mackeys.pasteboard_private())
 QGuiApplication.clipboard().clear()
 
 # with real windows: draw mode's level, and keeping a window out of recordings

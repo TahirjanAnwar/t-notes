@@ -121,11 +121,22 @@ def pasteboard_private() -> bool:
     return any(str(kind) in PRIVATE_TYPES for kind in types)
 
 
-def mark_pasteboard_private() -> None:
-    """Marks what T-Notes just copied as private (a secret, or a test copy), the way password managers do."""
+def copy_private_text(text: str) -> bool:
+    """Copies a secret the way password managers do: the text, marked as concealed in the same write (clipboard
+    tools and history keep it out)."""
     board = AppKit.NSPasteboard.generalPasteboard()
-    board.addTypes_owner_(["org.nspasteboard.ConcealedType"], None)
-    board.setData_forType_(AppKit.NSData.data(), "org.nspasteboard.ConcealedType")
+    board.clearContents()
+    board.declareTypes_owner_([AppKit.NSPasteboardTypeString, PRIVATE_TYPES[0]], None)
+    ok = bool(board.setString_forType_(text, AppKit.NSPasteboardTypeString))
+    board.setData_forType_(AppKit.NSData.data(), PRIVATE_TYPES[0])
+    return ok
+
+
+def mark_pasteboard_private() -> None:
+    """Best effort for a copy Qt already made (a test copy's picture): adds the concealed mark to it."""
+    board = AppKit.NSPasteboard.generalPasteboard()
+    board.addTypes_owner_([PRIVATE_TYPES[0]], None)
+    board.setData_forType_(AppKit.NSData.data(), PRIVATE_TYPES[0])
 
 
 # ---------------------------------------------------------------- the system-wide shortcuts (Carbon hot keys)

@@ -3413,9 +3413,15 @@ class TNotes(QObject):
         everything a test copy copies, so a real T-Notes running at the same time (and Win+V history) doesn't keep
         the tests' copies."""
         private = private or TEST
+        self._ignore_clipboard_until = time.monotonic() + 1.0
+        if private and IS_MAC and mime.hasText() and not (mime.hasImage() or mime.hasUrls()):
+            try:                                     # a Mac: the text and its private mark in one write
+                if keys.copy_private_text(mime.text()):
+                    return
+            except Exception as error:  # noqa: BLE001
+                log(f"the copy couldn't be marked private: {error}")
         if private:
             mark_private(mime)
-        self._ignore_clipboard_until = time.monotonic() + 1.0
         QGuiApplication.clipboard().setMimeData(mime)
         if private and IS_MAC:
             try:
