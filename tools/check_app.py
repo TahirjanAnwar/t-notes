@@ -16,6 +16,11 @@ It works them with real keystrokes and checks that:
   - the draw bar's mouse button over Notepad: the drawing stays over the screen, a real click goes through it to
     Notepad and typing goes there; a pen on the bar draws again. The house button and the T-Notes shortcut open
     T-Notes and keep the drawing; the draw shortcut draws again; the close button ends it all.
+  - recording, for real: a GIF of the white board (3, 2, 1; a line drawn meanwhile is in it, the bar and the 3, 2, 1
+    are not; it stops by itself after 5 seconds and lands on the clipboard as a file), and a video of an area
+    strictly inside the test's own Notepad while typing there (the typing and the drawing are in it, the bar and the
+    red frame around the area are not). Only draw mode's own board and that Notepad are ever recorded: the area is
+    used only when Windows says Notepad is what shows at its corners and middle.
 It waits until nobody has touched the keyboard or mouse for a few seconds and stops at once if the window it is
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
 or picture) and never touches the real T-Notes data or the start-with-Windows list.
@@ -462,6 +467,53 @@ def drawing_in_front(state) -> bool:
     return bool(state.get("open")) and state["foreground"] == state["window"]
 
 
+def wait_command(name: str, test, timeout: float, what: str):
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        try:
+            last = command(name)
+            if last and test(last):
+                return last
+        except ConnectionError:
+            pass
+        time.sleep(0.1)
+    raise Stop(f"timed out waiting for: {what} (last: {json.dumps(last, ensure_ascii=False)[:300]})")
+
+
+def click_bar(name: str) -> None:
+    """A real click on a button of the draw bar, made only when Windows says the bar is what is there."""
+    d = command("draw_state")
+    gx, gy = d["geometry"][:2]
+    bx, by, bw, bh = d["bar_buttons"][name]
+    x, y = round((gx + bx + bw / 2) * d["ratio"]), round((gy + by + bh / 2) * d["ratio"])
+    there = root_at(x, y)
+    if not d["bar_window"] or there != d["bar_window"]:
+        raise Stop(f"the draw bar isn't where its {name} button should be (there: {describe(there)})")
+    mouse_drag([(x, y)])
+
+
+def video_facts(path: Path) -> dict:
+    """What ffprobe says about a video, and its first and last frames as pictures (when FFmpeg is on this PC)."""
+    probe, ffmpeg = shutil.which("ffprobe"), shutil.which("ffmpeg")
+    if not probe or not ffmpeg:
+        return {}
+    out = subprocess.run([probe, "-v", "error", "-show_entries", "stream=codec_name,width,height:format=duration",
+                          "-of", "json", str(path)], capture_output=True, text=True, timeout=60).stdout
+    data = json.loads(out or "{}")
+    stream = (data.get("streams") or [{}])[0]
+    first, last = OUT / f"{path.stem}-first.png", OUT / f"{path.stem}-last.png"
+    for where, picture in ((["-ss", "0"], first), (["-sseof", "-0.3"], last)):
+        subprocess.run([ffmpeg, "-v", "error", "-y", *where, "-i", str(path), "-frames:v", "1", str(picture)],
+                       capture_output=True, timeout=60)
+    return {"codec": stream.get("codec_name"), "size": (stream.get("width"), stream.get("height")),
+            "seconds": float(data.get("format", {}).get("duration", 0)), "first": first, "last": last}
+
+
+def reddish(colour) -> bool:
+    return colour[0] > 170 and colour[1] < 130 and colour[2] < 130
+
+
 def check_draw_mode() -> None:
     """Draw mode with the real mouse and keys (see the top of this file)."""
     screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
@@ -756,6 +808,211 @@ def check_mouse_mode(pad: int) -> None:
           not draw_windows_shown(), str(draw_windows_shown()))
 
 
+def check_recording(pad: int) -> None:
+    """The record and GIF buttons, for real (see the top of this file)."""
+    from PIL import Image
+    screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+    # A GIF of the white board: all of the screen is then draw mode's own board
+    user32.SetCursorPos(screen_w // 2, screen_h // 2)
+    time.sleep(0.2)
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(drawing_in_front, 5, "draw mode")
+    window, ratio = d["window"], d["ratio"]
+    gx, gy, gw, gh = d["geometry"]
+
+    def at(x: float, y: float) -> tuple[int, int]:
+        return round((gx + x) * ratio), round((gy + y) * ratio)
+
+    def track(start, end, steps: int = 14) -> list[tuple[int, int]]:
+        return [at(start[0] + (end[0] - start[0]) * i / steps, start[1] + (end[1] - start[1]) * i / steps)
+                for i in range(steps + 1)]
+
+    must_be_front(window, "draw mode")
+    for vk in (ord("W"), ord("P"), ord("1"), *[VK_OEM_PLUS] * 6):         # a red pen, thicker (also for the video)
+        winkeys.combo(vk)
+    time.sleep(0.3)
+    if command("draw_state")["page"] != "white":
+        raise Stop("the white board didn't come, so nothing was recorded")
+    click_bar("gif")
+    d = wait_draw(lambda s: s["recording"] == "countdown", 2, "the 3, 2, 1")
+    check("the GIF button on the white board: 3, 2, 1 in the middle and on the button; the bar is kept out of it",
+          d["countdown"] and d["page"] == "white" and not d["mouse"] and d["rec_buttons"]["gif"][0] in ("3", "2")
+          and not d["rec_buttons"]["record"][1] and d["bar_kept_out"], f"{d['rec_buttons']} {d['bar_kept_out']}")
+    wait_draw(lambda s: s["recording"] == "recording", 5, "the GIF to start")
+    started = time.time()
+    time.sleep(0.3)                                          # the first frame: the board without the line
+    must_be_front(window, "draw mode")
+    line = ((gw * 0.3, gh * 0.62), (gw * 0.7, gh * 0.72))
+    mouse_drag(track(*line))
+    d = command("draw_state")
+    check("... it records: the button shows the time; the pen draws meanwhile",
+          d["recording"] == "recording" and d["rec_buttons"]["gif"][0].startswith("0:")
+          and d["items"]["white"] == ["pen"], f"{d['recording']} {d['rec_buttons']} {d['items']}")
+    r = wait_command("recording", lambda s: s["phase"] == "" and s["saved"].endswith(".gif"), 12, "the GIF")
+    took = time.time() - started
+    path = Path(r["saved"])
+    check("the GIF stops by itself after 5 seconds, and is saved in the test copy's folder (never in your Pictures)",
+          path.exists() and path.parent == HOME / "drawings" and 4.5 <= took <= 9, f"{path.name}, {took:.1f} s")
+    check("... it is on the clipboard as a file, to paste", [Path(p) for p in r["clipboard"]] == [path],
+          str(r["clipboard"]))
+    d = wait_draw(lambda s: not s["recording"], 3, "the bar to be as before")
+    check("... draw mode says where it is; the bar is as before",
+          "GIF saved" in d["toast"] and d["rec_buttons"]["gif"] == ["", True, False] and not d["bar_kept_out"],
+          d["toast"])
+    gif = Image.open(path)
+    durations = []
+    for index in range(gif.n_frames):
+        gif.seek(index)
+        durations.append(gif.info.get("duration", 0))
+    gif.seek(0)
+    first = gif.convert("RGB")
+    gif.seek(gif.n_frames - 1)
+    last = gif.convert("RGB")
+    scale = gif.size[0] / (gw * ratio)
+    origin = at(0, 0)
+
+    def spot(x: float, y: float) -> tuple[int, int]:
+        px, py = at(x, y)
+        return (min(gif.size[0] - 1, round((px - origin[0]) * scale)),
+                min(gif.size[1] - 1, round((py - origin[1]) * scale)))
+
+    check("... 5 seconds long, at most 1280 wide", gif.size[0] <= 1280 and abs(sum(durations) - 5000) <= 30,
+          f"{gif.size}, {sum(durations)} ms in {gif.n_frames} frames")
+    centre = first.getpixel(spot(gw / 2, gh / 2))
+    check("... the 3, 2, 1 isn't in it: it starts with the white board", near_colour(centre, (255, 255, 255), 20),
+          str(centre))
+    on_line = [spot(line[0][0] + (line[1][0] - line[0][0]) * t, line[0][1] + (line[1][1] - line[0][1]) * t)
+               for t in (0.2, 0.35, 0.5)]
+    check("... the line drawn while recording is in it (and not at the start)",
+          all(reddish(last.getpixel(xy)) for xy in on_line) and not any(reddish(first.getpixel(xy)) for xy in on_line),
+          f"{[last.getpixel(xy) for xy in on_line]}")
+    bar = [spot(bx + bw / 2, by + bh / 2) for bx, by, bw, bh in (d["bar_buttons"][name] for name in
+                                                                  ("home", "pen", "white", "gif", "close"))]
+    check("... the bar isn't in it: the board shows where the bar is",
+          all(near_colour(last.getpixel(xy), (255, 255, 255), 20) for xy in bar),
+          f"{[last.getpixel(xy) for xy in bar]}")
+    must_be_front(window, "draw mode")
+    winkeys.combo(VK_ESCAPE)
+    wait_draw(lambda s: not s["open"], 3, "Esc to end draw mode")
+
+    # A video of an area strictly inside the test's own Notepad, while typing there
+    if not winkeys.focus_window(pad, 2.0):
+        raise Stop("couldn't bring Notepad to the front")
+    user32.SetWindowPos(pad, None, screen_w // 10, screen_h * 3 // 10, screen_w * 45 // 100, screen_h * 45 // 100,
+                        SWP_NOZORDER | SWP_NOACTIVATE)
+    time.sleep(0.5)
+    ex, ey, ew, eh = window_rect(user32.FindWindowExW(pad, None, "Edit", None))
+    left, top, right, bottom = ex + 6, ey + eh // 4, ex + ew * 3 // 4, ey + eh * 3 // 4
+    right += (right - left) % 2 == 0                         # an odd width: the video makes it even
+
+    def notepad_shows_there() -> list[str]:
+        points = [(left + 2, top + 2), (right - 2, top + 2), (left + 2, bottom - 2), (right - 2, bottom - 2),
+                  ((left + right) // 2, (top + bottom) // 2)]
+        return [describe(root_at(x, y)) for x, y in points if root_at(x, y) != pad]
+
+    others = notepad_shows_there()
+    if others:
+        raise Stop(f"something else shows over the test's Notepad, so nothing was recorded: {others}")
+    user32.SetCursorPos(screen_w // 2, screen_h // 2)
+    time.sleep(0.2)
+    must_be_front(pad, "Notepad")
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(drawing_in_front, 5, "draw mode over Notepad")
+    window, ratio = d["window"], d["ratio"]
+    gx, gy = d["geometry"][:2]
+
+    def logical(x: int, y: int) -> tuple[float, float]:
+        return x / ratio - gx, y / ratio - gy
+
+    must_be_front(window, "draw mode")
+    for vk in (ord("P"), ord("1")):
+        winkeys.combo(vk)
+    time.sleep(0.25)
+    width, height = right - left, bottom - top
+    stroke = [(left + width // 2 + width * 2 // 5 * i // 14, top + height * 17 // 20 + height // 20 * i // 14)
+              for i in range(15)]
+    must_be_front(window, "draw mode")
+    mouse_drag(stroke)                                       # a red line in the area's lower part
+    must_be_front(window, "draw mode")
+    winkeys.combo(ord("S"))
+    time.sleep(0.25)
+    must_be_front(window, "draw mode")
+    mouse_drag([(left, top), ((left + right) // 2, (top + bottom) // 2), (right, bottom)])
+    d = command("draw_state")
+    area = d["crop"]
+    want = [*logical(left, top), width / ratio, height / ratio]
+    if area is None or any(abs(a - b) > 1.5 for a, b in zip(area, want)):
+        raise Stop(f"the area isn't where it was dragged ({area}, wanted {want}), so nothing was recorded")
+    click_bar("record")
+    d = wait_draw(lambda s: s["recording"] == "countdown" and s["mouse"], 2, "the 3, 2, 1 over Notepad")
+    others = notepad_shows_there()
+    if others:
+        click_bar("record")                                  # stops the 3, 2, 1: nothing is recorded
+        raise Stop(f"something else shows in the area, so the recording was stopped: {others}")
+    check("the record button on the screen: the normal mouse comes back, 3, 2, 1, the area waits without its bar",
+          d["countdown"] and d["ink"] and d["bar_kept_out"] and d["crop_bar"] is None
+          and d["rec_buttons"]["record"][0] in ("3", "2"), f"{d['rec_buttons']}")
+    wait_draw(lambda s: s["recording"] == "recording", 5, "the video to start")
+    x, y = left + width * 3 // 5, top + height // 3
+    if root_at(x, y) != pad:
+        raise Stop(f"Notepad isn't under the mouse there ({describe(root_at(x, y))}), so no click was made")
+    mouse_drag([(x, y)])                                     # into Notepad, through the drawing
+    time.sleep(0.4)
+    must_be_front(pad, "Notepad")
+    winkeys.combo(0x23, winkeys.VK_CONTROL)                  # Ctrl+End
+    for n in range(1, 15):
+        must_be_front(pad, "Notepad")
+        winkeys.combo(VK_RETURN)
+        type_text(f"recorded line {n}")
+    time.sleep(1.2)
+    d = command("draw_state")
+    check("... while it records, typing goes to Notepad; the drawing and the bar stay",
+          d["recording"] == "recording" and d["mouse"] and d["ink"] and "recorded line 14" in notepad_text(pad),
+          f"{d['recording']} {d['rec_buttons']}")
+    click_bar("record")                                      # the stop button
+    r = wait_command("recording", lambda s: s["phase"] == "" and s["saved"].endswith(".mp4"), 15, "the video")
+    path = Path(r["saved"])
+    check("the stop button saves the video in the test copy's folder (never in your Videos), copied as a file",
+          path.exists() and path.parent == HOME / "videos" and path.stat().st_size > 2000
+          and [Path(p) for p in r["clipboard"]] == [path], f"{path.name} {r['clipboard']}")
+    d = wait_draw(lambda s: not s["recording"], 3, "the bar to be as before")
+    check("... the mouse stays normal, the message says where the video is, the area gets its bar back later",
+          d["mouse"] and "Video saved" in d["ink_toast"] and not d["bar_kept_out"]
+          and d["rec_buttons"]["record"] == ["", True, False], d["ink_toast"])
+    facts = video_facts(path)
+    if not facts:
+        print("SKIP  the video's frames (FFmpeg isn't on this PC)", flush=True)
+    else:
+        size = tuple(r["size"])
+        check("... an H.264 video of the area: even numbers, one pixel less at most",
+              facts["codec"] == "h264" and facts["size"] == size and 0 <= width - size[0] <= 2
+              and 0 <= height - size[1] <= 2 and size[0] % 2 == 0, f"{facts['codec']} {facts['size']}, the area "
+                                                                       f"is {width} x {height}")
+        check("... as long as the recording", abs(facts["seconds"] - r["seconds"]) < 0.4,
+              f"{facts['seconds']:.2f} s, recorded {r['seconds']:.2f} s")
+        first, last = Image.open(facts["first"]).convert("RGB"), Image.open(facts["last"]).convert("RGB")
+
+        def dark(picture) -> int:
+            band = picture.crop((0, 0, picture.width // 2, picture.height))
+            return sum(1 for r_, g_, b_ in band.get_flattened_data() if r_ < 110 and g_ < 110 and b_ < 110)
+
+        check("... the typing is in it: Notepad's new lines show at the end, not at the start",
+              dark(last) > dark(first) + 300, f"dark pixels {dark(first)} -> {dark(last)}")
+        line_spots = [(sx - left, sy - top) for sx, sy in stroke[3:12:4]]
+        check("... the drawing over Notepad is in it", all(reddish(last.getpixel(xy)) for xy in line_spots),
+              str([last.getpixel(xy) for xy in line_spots]))
+        edges = [last.getpixel((x, y)) for x in range(0, last.width, 7) for y in (0, last.height - 1)] + \
+                [last.getpixel((x, y)) for y in range(0, last.height, 7) for x in (0, last.width - 1)]
+        check("... the red frame around the area is not in it", not any(reddish(c) for c in edges),
+              str([c for c in edges if reddish(c)][:3]))
+        centre = first.getpixel((first.width // 2, first.height // 2))
+        check("... nor the 3, 2, 1", near_colour(centre, (255, 255, 255), 25), str(centre))
+    click_bar("close")
+    wait_draw(lambda s: not s["open"], 3, "the close button to end draw mode")
+    time.sleep(0.3)
+
+
 def start(*extra: str) -> subprocess.Popen:
     env = dict(os.environ, T_NOTES_HOME=str(HOME), T_NOTES_TEST="1")
     program = [str(EXE)] if EXE else [str(PYTHON), str(ROOT / "tnotes.py")]
@@ -980,6 +1237,7 @@ def main() -> int:
         # 5. Draw mode, with the real mouse and keyboard; its mouse and house buttons over Notepad
         check_draw_mode()
         check_mouse_mode(pad)
+        check_recording(pad)
 
         # 6. A second start shows the first window; after a restart everything is still there
         second = start()

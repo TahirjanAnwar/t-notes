@@ -14,8 +14,11 @@ VERSION = re.search(r'^VERSION = "([^"]+)"', (ROOT / "tnotes.py").read_text(enco
 
 datas = [(str(ROOT / "locales" / "*.json"), "locales"),
          (str(ROOT / "assets" / "t-notes.ico"), "assets")]
+# Of Pillow only its core is needed (draw mode's GIFs): not its fonts, colour profiles, AVIF and WebP parts
+PIL_EXTRAS = ["PIL._avif", "PIL._webp", "PIL._imagingft", "PIL._imagingcms", "PIL._imagingmath", "PIL._imagingtk",
+              "PIL._imagingmorph", "PIL.ImageQt", "PIL.ImageTk", "PIL.ImageFont", "PIL.ImageCms"]
 a = Analysis([str(ROOT / "tnotes.py")], pathex=[str(ROOT)], datas=datas,
-             excludes=["tkinter", "unittest", "pydoc_data", "xmlrpc"], noarchive=False)
+             excludes=["tkinter", "unittest", "pydoc_data", "xmlrpc", *PIL_EXTRAS], noarchive=False)
 
 
 # Left out: what T-Notes never uses (Qt's own translations, TLS and network plugins, SVG, OpenGL, picture formats

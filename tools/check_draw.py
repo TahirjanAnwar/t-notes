@@ -1,9 +1,10 @@
 """Checks draw mode (draw.py) without touching the real screen: a hidden draw window on a made-up screen, worked
 with made-up mouse and key events. It checks the tools, undo and redo, the eraser, the boards, the laser, pasting,
 moving, resizing and deleting pictures, copy, save, the area (copy or save one part), the mouse button (the
-drawing and the bar stay over the screen; drawing again pictures the screen anew), the house button and what is
-remembered for next time. It also leaves pictures of the tool bar and the area (English and Uyghur) and of a
-drawing in test-output\\draw, to look at.
+drawing and the bar stay over the screen; drawing again pictures the screen anew), the house button, recording a
+video and a GIF (3, 2, 1, the stop button and its time, the bar kept out of the recording, Esc, closing; the frames
+come from made-up pictures, never from the real screen) and what is remembered for next time. It also leaves
+pictures of the tool bar and the area (English and Uyghur) and of a drawing in test-output\\draw, to look at.
 
     .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR]
 """
@@ -21,12 +22,13 @@ sys.path.insert(0, str(ROOT))
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "test-output" / "draw").resolve()
 os.environ["T_NOTES_HOME"] = str(OUT / "home")       # tnotes is only imported for its look and texts
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QUrl, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import (QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QImage,  # noqa: E402
                            QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QWheelEvent)
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import draw  # noqa: E402
+import record  # noqa: E402
 import tnotes  # noqa: E402
 
 W, H = 1600, 900
@@ -64,6 +66,11 @@ class Host:
         self.logged: list[str] = []
         self.grabs = 0
         self.opened = 0
+        self.seen = QImage(64, 64, QImage.Format.Format_RGB32)    # what a recording "sees" (the checks set it)
+        self.seen.fill(QColor("#000000"))
+        self.files: list[tuple[str, str]] = []                    # recordings saved
+        self.failures: list[str] = []
+        self._recorder: record.Recorder | None = None
 
     def screen_picture(self, window) -> QImage:
         """The screen "as it is now", after mouse mode: another colour each time, so the checks can tell."""
@@ -95,6 +102,26 @@ class Host:
 
     def log(self, text: str) -> None:
         self.logged.append(text)
+
+    def videos_folder(self) -> Path:
+        return OUT / "videos"
+
+    def recorder(self) -> record.Recorder:
+        """A real recorder, but its frames are self.seen (the real screen is never read)."""
+        if self._recorder is None:
+            self._recorder = record.Recorder(source=self.frame, log=self.log)
+            self._recorder.saved.connect(lambda path, kind: self.files.append((path, kind)))
+            self._recorder.failed.connect(self.failures.append)
+        return self._recorder
+
+    def frame(self, width: int, height: int) -> bytes:
+        """(In the recorder's thread.) The picture the checks set, at the recorded size."""
+        image = self.seen
+        if image.size() != QSize(width, height):
+            image = image.scaled(width, height, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        image = image.convertToFormat(QImage.Format.Format_RGB32)   # (kept in a name: its pixels are read next)
+        return bytes(image.constBits())
 
 
 def desktop() -> QImage:
@@ -145,6 +172,38 @@ def key(w, qt_key, text: str = "", mods=Qt.KeyboardModifier.NoModifier) -> None:
 def wheel(w, steps: int) -> None:
     QApplication.sendEvent(w, QWheelEvent(QPointF(800, 450), QPointF(800, 450), QPoint(0, 0), QPoint(0, 120 * steps),
                                           NONE, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+
+
+def wait_for(app: QApplication, condition, seconds: float) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        if condition():
+            return True
+        time.sleep(0.01)
+    return bool(condition())
+
+
+def video_facts(path: Path) -> dict:
+    """What ffprobe says about a video (if FFmpeg is on this PC), and its last frame as a picture."""
+    probe = shutil.which("ffprobe")
+    if not probe:
+        return {}
+    import json
+    import subprocess
+    out = subprocess.run([probe, "-v", "error", "-show_entries", "stream=codec_name,width,height:format=duration",
+                          "-of", "json", str(path)], capture_output=True, text=True, timeout=60).stdout
+    data = json.loads(out or "{}")
+    stream = (data.get("streams") or [{}])[0]
+    last = path.with_suffix(".last.png")
+    subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-y", "-sseof", "-0.2", "-i", str(path),
+                    "-frames:v", "1", str(last)], capture_output=True, timeout=60)
+    return {"codec": stream.get("codec_name"), "size": (stream.get("width"), stream.get("height")),
+            "seconds": float(data.get("format", {}).get("duration", 0)), "last": QImage(str(last))}
+
+
+def reddish(colour: QColor) -> bool:
+    return colour.red() > 170 and colour.green() < 130 and colour.blue() < 130
 
 
 def items(w, page: str = "") -> list[str]:
@@ -556,6 +615,154 @@ def main() -> int:
           finished == [True] and not w.bar.isVisible() and not w.ink.isVisible())
     settle(app)
 
+    # recording: a video and a GIF (the frames are made-up pictures: the checks never read the real screen)
+    host = Host("en")
+    w = open_window(host, app)
+    rec = host.recorder()
+    bar = w.bar
+    mask = bar.mask()
+    check("the bar isn't see-through (only such windows can be kept out of recordings); a mask rounds its corners",
+          not bar.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) and not mask.isEmpty()
+          and not mask.contains(QPoint(0, 0)) and mask.contains(QPoint(bar.width() // 2, 1))
+          and mask.contains(QPoint(bar.width() // 2, bar.height() // 2)))
+    check("the bar has a record button and a GIF button, with tips",
+          "video" in bar.record.toolTip() and "GIF" in bar.gif.toolTip(),
+          f"{bar.record.toolTip()} | {bar.gif.toolTip()}")
+    drag(w, line((200, 300), (420, 300)))
+    key(w, Qt.Key.Key_S, "s")
+    drag(w, line((600, 200), (1001, 501)))                   # an area of 401 x 301: a video makes it even
+    host.seen = w.render(w.pages["screen"], 1.0).copy(600, 200, 401, 301)    # what that part of the screen shows
+    spot = bar.record.mapToGlobal(QPoint(0, 0))
+    bar.record.click()
+    settle(app)
+    state = w.state()
+    check("the record button on the screen page gives the mouse back first, so what moves is recorded",
+          state["mouse"] and state["ink"] and not w.isVisible(), f"mouse {state['mouse']}")
+    centre = w.countdown.geometry().center()
+    check("... then 3, 2, 1: big in the middle of the area, and on the button, which now cancels it",
+          state["recording"] == "countdown" and state["rec_count"] == 3 and state["countdown"]
+          and abs(centre.x() - 800) <= 2 and abs(centre.y() - 350) <= 2
+          and state["rec_buttons"]["record"] == ["3", True, True] and not state["rec_buttons"]["gif"][1]
+          and bar.record.toolTip() == "Cancel", f"{state['recording']} {state['rec_count']} {centre} "
+                                                f"{state['rec_buttons']}")
+    check("... the button under the mouse stays where it was (the bar grows on its other side)",
+          bar.record.mapToGlobal(QPoint(0, 0)) == spot and bar.record.width() > 34,
+          f"{spot} -> {bar.record.mapToGlobal(QPoint(0, 0))}")
+    check("... the area waits without its bar; the bar is kept out of the recording; no messages",
+          state["crop"] == [600.0, 200.0, 401.0, 301.0] and state["crop_bar"] is None and state["bar_kept_out"]
+          and not w.ink.toast.isVisible(), f"{state['crop']} {state['crop_bar']} kept out {state['bar_kept_out']}")
+    w._rec_timer.setInterval(80)                             # the checks don't wait whole seconds for 3, 2, 1
+    wait_for(app, lambda: rec.phase == "recording", 5)
+    state = w.state()
+    check("after 3, 2, 1 it records: the button is a stop button with the time, the bar has no tips",
+          state["recording"] == "recording" and not state["countdown"] and state["rec_buttons"]["record"][0] == "0:00"
+          and not state["tips"] and rec.size == (400, 300), f"{state['recording']} {state['rec_buttons']} {rec.size}")
+    bar.grab().save(str(OUT / "toolbar-recording-en.png"))
+    settle(app, 1.2)
+    check("... the time goes on", w.state()["rec_buttons"]["record"][0] == "0:01",
+          str(w.state()["rec_buttons"]["record"]))
+    frames = rec.frames
+    bar.tools["pen"].click()                                 # drawing again, while recording
+    settle(app, 0.05)
+    check("a pen draws again (on a new picture of the screen); meanwhile the recording keeps its last picture",
+          w.state()["returning"] and rec._hold_until > time.perf_counter())
+    settle(app, 0.5)
+    check("... and the recording goes on", rec.phase == "recording" and rec.frames > frames and not w.mouse_mode
+          and w.recording() == "recording", f"{rec.phase} {rec.frames - frames} frames")
+    drag(w, line((700, 300), (900, 400)))                    # a line in the area, while recording
+    host.seen = w.render(w.pages["screen"], 1.0).copy(600, 200, 401, 301)
+    key(w, Qt.Key.Key_S, "s")
+    drag(w, line((700, 300), (760, 340)))                    # would move the area
+    check("the area stays put while it is recorded", w.state()["crop"] == [600.0, 200.0, 401.0, 301.0],
+          str(w.state()["crop"]))
+    w.show_toast("a message")
+    check("no messages while recording (they would be in it)", w.state()["toast"] == "")
+    settle(app, 0.3)
+    key(w, Qt.Key.Key_Escape)                                # Esc stops it, and it is saved
+
+    def done() -> bool:                                      # the recorder, and draw mode heard it too
+        return not rec.busy() and not w.rec_kind
+
+    wait_for(app, done, 10)
+    settle(app)
+    state = w.state()
+    path = Path(host.files[-1][0]) if host.files else OUT
+    check("Esc stops the recording; the video is saved in the videos folder (and T-Notes is told)",
+          bool(host.files) and host.files[-1][1] == "video" and path.parent == OUT / "videos"
+          and path.suffix == ".mp4" and path.exists() and path.stat().st_size > 500, f"{host.files} {host.failures}")
+    check("... the bar is as before (tips too, not kept out of recordings); the area has its bar again",
+          state["recording"] == "" and state["rec_buttons"]["record"] == ["", True, False]
+          and state["rec_buttons"]["gif"][1] and state["tips"] and not state["bar_kept_out"]
+          and state["crop_bar"] is not None, f"{state['rec_buttons']} tips {state['tips']}")
+    facts = video_facts(path)
+    if facts:
+        last = facts["last"]
+        check("... an H.264 video of the area (made even: 400 x 300), as long as the recording, with the new line",
+              facts["codec"] == "h264" and facts["size"] == (400, 300) and abs(facts["seconds"] - rec.seconds) < 0.25
+              and not last.isNull() and reddish(last.pixelColor(200, 150)) and not reddish(last.pixelColor(30, 30)),
+              f"{facts['codec']} {facts['size']} {facts['seconds']:.2f} s (recorded {rec.seconds:.2f} s), "
+              f"{last.pixelColor(200, 150).name() if not last.isNull() else 'no frame'}")
+    else:
+        print("note  FFmpeg isn't on this PC: the video itself isn't looked into")
+
+    key(w, Qt.Key.Key_Escape)                                # the area goes
+    key(w, Qt.Key.Key_W, "w")
+    key(w, Qt.Key.Key_P, "p")
+    host.seen = w.render(w.pages["white"], 1.0)
+    bar.gif.click()
+    settle(app)
+    state = w.state()
+    check("the GIF button on a board stays on the board, and records the whole screen",
+          not state["mouse"] and w.page.name == "white" and state["recording"] == "countdown"
+          and state["rec_buttons"]["gif"] == ["3", True, True] and not state["rec_buttons"]["record"][1]
+          and rec.size == (1280, 720), f"{state['mouse']} {state['rec_buttons']} {rec.size}")
+    w._rec_timer.setInterval(80)
+    wait_for(app, lambda: rec.phase == "recording", 5)
+    bar.record.click()
+    check("the record button waits while a GIF is made", rec.kind == "gif" and rec.phase == "recording")
+    settle(app, 0.5)
+    drag(w, line((300, 300), (700, 600)))
+    host.seen = w.render(w.pages["white"], 1.0)
+    wait_for(app, done, 12)
+    settle(app)
+    path = Path(host.files[-1][0]) if host.files else OUT
+    check("a GIF stops by itself after 5 seconds, and is saved with the pictures",
+          host.files[-1][1] == "gif" and path.parent == OUT / "saved" and path.suffix == ".gif"
+          and 4.9 <= rec.seconds <= 5.05, f"{host.files[-1]} {rec.seconds:.2f} s")
+    from PIL import Image
+    gif = Image.open(path)
+    durations = []
+    for index in range(gif.n_frames):
+        gif.seek(index)
+        durations.append(gif.info.get("duration", 0))
+    gif.seek(0)
+    first = gif.convert("RGB").getpixel((400, 360))
+    gif.seek(gif.n_frames - 1)
+    last = gif.convert("RGB").getpixel((400, 360))
+    check("... 1280 x 720 (made smaller), lasting 5 seconds; the line drawn meanwhile shows up in it",
+          gif.size == (1280, 720) and abs(sum(durations) - 5000) <= 30 and first == (255, 255, 255)
+          and reddish(QColor(*last)), f"{gif.size}, {sum(durations)} ms in {gif.n_frames} frames, {first} -> {last}")
+
+    count = len(host.files)
+    bar.gif.click()
+    settle(app)
+    key(w, Qt.Key.Key_Escape)                                # during 3, 2, 1
+    wait_for(app, done, 5)
+    settle(app)
+    check("Esc during 3, 2, 1 stops it: nothing is saved, the bar is as before",
+          len(host.files) == count and w.recording() == "" and not w.countdown.isVisible()
+          and w.state()["rec_buttons"]["gif"] == ["", True, False] and not host.failures,
+          f"{len(host.files) - count} files, {w.recording()}, {host.failures}")
+    bar.record.click()
+    w._rec_timer.setInterval(80)
+    wait_for(app, lambda: rec.phase == "recording", 5)
+    settle(app, 0.4)
+    w.finish()
+    wait_for(app, lambda: not rec.busy() and len(host.files) > count, 10)
+    settle(app)
+    check("closing draw mode while recording still saves the video", len(host.files) == count + 1
+          and host.files[-1][1] == "video" and Path(host.files[-1][0]).exists(), str(host.files[count:]))
+
     # pictures of the tool bar in English and Uyghur (right to left)
     for lang in ("en", "ug"):
         host = Host(lang)
@@ -577,7 +784,8 @@ def main() -> int:
                    + ["draw_undo", "draw_clear", "draw_white_board", "draw_black_board", "draw_paste", "draw_copy",
                       "draw_save", "draw_close", "draw_hint", "draw_grip", "draw_copied", "draw_saved",
                       "draw_save_failed", "draw_no_picture", "draw_crop_hint", "draw_crop_clear", "draw_mouse",
-                      "draw_mouse_hint", "draw_home"]
+                      "draw_mouse_hint", "draw_home", "draw_record", "draw_gif", "draw_rec_cancel", "rec_saved_video",
+                      "rec_saved_gif", "rec_failed", "rec_no_media"]
                    if name not in tnotes.load_locales().get(lang, {})]
         check(f"every draw mode text is there in {lang}", not missing, ", ".join(missing))
         w.finish()

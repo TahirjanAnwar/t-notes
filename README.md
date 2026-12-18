@@ -3,6 +3,7 @@
 Your day plan, notes, codes and clipboard in one small window, for Windows 10 and 11.
 Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it.
 Press **Ctrl+Alt+D** to draw on the screen: to show something in a presentation, a video call or a recording.
+It can also record the screen as a video, or as a short GIF.
 
 ![T-Notes in English](docs/screenshot-en.png)
 
@@ -48,6 +49,14 @@ The screen holds still and you draw on it. **Esc** ends it.
   the drawing goes on over the screen as it is then.
 - **The house button** opens T-Notes, and your drawing stays (with the normal mouse). Ctrl+Alt+N does the same
   while you draw.
+- **Record**: the record button records a video, the GIF button a GIF of up to 5 seconds (for short movements).
+  They record the whole screen, or only the area if you chose one (a red frame shows it). After 3, 2, 1 you have
+  the normal mouse: what you do in your windows is recorded, with your drawing over it. Click a pen to draw more
+  (the screen holds still while you draw). Click the button again, or press Esc, to stop: a GIF also stops by
+  itself after 5 seconds.
+  Videos go in `Videos\T-Notes`, GIFs in `Pictures\T-Notes`, and each one is also copied, so you can paste it
+  straight into a chat, an email or a folder. The bar and the 3, 2, 1 are not in the recording.
+  Videos have no sound.
 - Ctrl+Z undoes, Ctrl+Y does it again. The bin button clears the page. A mouse, a pen or a touch screen all work.
 
 ![Copy or save only one part](docs/screenshot-area.png)
@@ -84,7 +93,7 @@ For a copy you can change: you need [Python 3.12](https://www.python.org/downloa
 [Git](https://git-scm.com/download/win).
 
 1. `git clone https://github.com/TahirjanAnwar/t-notes.git T-Notes`
-2. Double-click **`setup.cmd`** in the `T-Notes` folder. It installs Qt for Python into `.venv`, builds a small
+2. Double-click **`setup.cmd`** in the `T-Notes` folder. It installs Qt for Python and Pillow into `.venv`, builds a small
    `T-Notes.exe` starter, puts T-Notes on the desktop and in the Start menu, and starts it.
 
 ## Updates
@@ -124,6 +133,8 @@ English, Uyghur, Turkish, Arabic and Dutch (⋯ menu → Language).
 
 - `tnotes.py`: the window, the tray icon and the clipboard list (Qt for Python, PySide6)
 - `draw.py`: draw mode (the drawing window, its tools, boards and pictures)
+- `record.py`: draw mode's recordings: the screen through Windows (GDI), videos with Windows' own H.264 encoder
+  (Media Foundation), GIFs with Pillow
 - `store.py`: everything T-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt)
 - `winkeys.py`: the system-wide shortcuts and bringing a window to the front (Win32 through ctypes)
 - `locales/*.json`: the app's texts in five languages
@@ -140,11 +151,11 @@ Checks:
 
 - `check_store.py`: the data part (tasks, notes, codes, clipboard, PIN lock)
 - `check_draw.py`: draw mode on a made-up screen: every tool, undo, the boards, pasting, moving and resizing
-  pictures, copy and save, the area for one part, the mouse and house buttons, the keys, the speed with many lines,
-  and its texts in all five languages
+  pictures, copy and save, the area for one part, the mouse and house buttons, recording a video and a GIF (from
+  made-up frames), the keys, the speed with many lines, and its texts in all five languages
 - `check_app.py`: the real window with real keystrokes and mouse (draw mode too, and its mouse button over Notepad;
-  the note's text size), in a test copy with its own data. With `--exe` it checks the built `T-Notes.exe` the same
-  way.
+  recording a GIF of the white board and a video inside the test's own Notepad; the note's text size), in a test copy
+  with its own data. With `--exe` it checks the built `T-Notes.exe` the same way.
 - `check_update.py`: the update button for real. A copy of the built `T-Notes.exe` updates itself from a little
   server on this PC that plays GitHub (a damaged download is refused, a good one is swapped in), and a test clone
   updates itself with `git pull`. Build `dist\T-Notes.exe` first.
@@ -154,5 +165,5 @@ Checks:
 ## License
 
 T-Notes' own code is under the [MIT License](LICENSE): you may use, change and share it, as long as you keep the
-copyright notice. `T-Notes.exe` also contains Python (PSF License) and Qt for Python (LGPL v3), which keep their
-own licenses. The code and the build recipe are here, so anyone can build it again with their own copy of them.
+copyright notice. `T-Notes.exe` also contains Python (PSF License), Qt for Python (LGPL v3) and Pillow (MIT-CMU
+License), which keep their own licenses. The code and the build recipe are here, so anyone can build it again with their own copy of them.

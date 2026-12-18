@@ -6,8 +6,9 @@ Press Ctrl+Alt+N in any program and T-Notes opens, with four parts:
   Codes      commands and code to copy with one click; secret ones (passwords, API keys) locked with a PIN
   Clipboard  the last texts you copied (Ctrl+C), to copy again or to keep in Codes
 Ctrl+Alt+D (or the pen button) is draw mode: drawing on the screen or on a board, to show something; its area tool
-copies or saves just one part, its mouse button gives the normal mouse back while the drawing and the bar stay, and
-its house button opens T-Notes (draw.py).
+copies or saves just one part, its mouse button gives the normal mouse back while the drawing and the bar stay, its
+house button opens T-Notes, and its record and GIF buttons record a video, or a GIF of up to 5 seconds, of the
+screen or the area (draw.py, record.py).
 
 It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
@@ -38,7 +39,7 @@ from pathlib import Path
 
 APP_NAME = "T-Notes"
 APP_ID = "TProduction.TNotes"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 IS_WINDOWS = sys.platform == "win32"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe (tnotes.spec), not the source copy
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -66,6 +67,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLa
                                QVBoxLayout, QWidget)
 
 import draw
+import record
 import store as st
 import vault as vt
 import winkeys as keys
@@ -2185,6 +2187,8 @@ class TNotes(QObject):
         self.draw_hotkey_ok: bool | None = None
         self.hotkeys = None
         self.drawing: draw.DrawWindow | None = None     # draw mode, while it is on
+        self._recorder: record.Recorder | None = None    # draw mode's recordings (made the first time one is)
+        self.last_recording = ""                        # the last video or GIF saved
         self._draw_waiting = False                      # draw mode starts in a moment (once T-Notes stepped aside)
         self._show_after_drawing = False                # T-Notes stepped aside for draw mode and comes back after
         self._first_show = True
@@ -2574,6 +2578,43 @@ class TNotes(QObject):
     def log(self, text: str) -> None:
         log(text)
 
+    def videos_folder(self) -> Path:
+        """Videos\\T-Notes, where draw mode's videos go (GIFs go with the pictures). A test copy keeps them in its own
+        folder instead."""
+        if os.environ.get("T_NOTES_HOME"):
+            return HOME / "videos"
+        videos = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
+        return Path(videos or Path.home() / "Videos") / APP_NAME
+
+    def recorder(self) -> record.Recorder:
+        """The one recorder. It outlives draw mode: a recording ended by closing draw mode is still saved."""
+        if self._recorder is None:
+            self._recorder = record.Recorder(self, log=log)
+            self._recorder.saved.connect(self.recording_saved)
+            self._recorder.failed.connect(self.recording_failed)
+        return self._recorder
+
+    def recording_saved(self, path: str, kind: str) -> None:
+        """A video or GIF is saved: it goes on the clipboard as a file (to paste into a chat, an email or a folder),
+        and T-Notes says where it is."""
+        self.last_recording = path
+        log(f"{kind} saved: {path}")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path)])
+        self._ignore_clipboard_until = time.monotonic() + 1.0
+        QGuiApplication.clipboard().setMimeData(mime)
+        self._tell(self.t("rec_saved_video" if kind == "video" else "rec_saved_gif", path=draw.short_path(Path(path))))
+
+    def recording_failed(self, error: str) -> None:
+        log(f"recording failed: {error}")
+        self._tell(self.t("rec_failed", error=self.t(error) if error.startswith("rec_") else error))
+
+    def _tell(self, text: str) -> None:
+        if self.drawing is not None:
+            self.drawing.notify(text, 7000)
+        else:
+            self.toast(text, 7000)
+
     def screen_picture(self, window: QWidget) -> QPixmap:
         """The screen under draw mode as it is now (after mouse mode; draw mode's own windows have stepped aside)."""
         screen = window.screen() or QGuiApplication.primaryScreen()
@@ -2878,6 +2919,8 @@ class TNotes(QObject):
         self.settings.save_now()
         if self._secret_on_clipboard:
             self.clear_secret()
+        if self._recorder is not None and self._recorder.busy():
+            self._recorder.finish_now()            # a recording that is still on is saved first
         if self.hotkeys:
             self.hotkeys.stop()
         self.store.close()
@@ -2986,6 +3029,17 @@ class TNotes(QObject):
         if name == "draw_close":
             self.stop_drawing()
             return {"ok": True}
+        if name == "draw_record":                        # "draw_record video" / "gif": as if that button was clicked
+            if self.drawing is None:
+                return {"error": "draw mode is off"}
+            (self.drawing.bar.record if arg == "video" else self.drawing.bar.gif).click()
+            return {"ok": True}
+        if name == "recording":                          # the recorder, also after draw mode
+            r = self._recorder
+            return {"phase": r.phase if r else "", "kind": r.kind if r else "", "path": r.path if r else "",
+                    "seconds": round(r.seconds, 2) if r else 0, "frames": r.frames if r else 0,
+                    "size": list(r.size) if r else [0, 0], "saved": self.last_recording,
+                    "clipboard": [url.toLocalFile() for url in QGuiApplication.clipboard().mimeData().urls()]}
         if name == "update_check":                       # "update_check quiet": as at the start, no questions
             self.check_updates(quiet=arg == "quiet")
             return {"ok": True}

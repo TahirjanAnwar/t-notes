@@ -14,11 +14,17 @@ and in recordings like any other window.
     real screen (a see-through window that lets every click through) and the bar stays. A pen, a colour or the draw
     shortcut draw again, on a new picture of the screen as it is then. The house button does the same and opens
     T-Notes.
-The bar is a little window of its own, so it can still be clicked while the drawing lets the clicks through.
+  - the record button makes a video of the screen (or of the area), the GIF button a GIF of up to 5 seconds, after
+    3, 2, 1. On the screen page the mouse is given back first, so what moves on the screen is recorded, with the
+    drawing over it; a pen draws on a new picture of the screen meanwhile, and the recording goes on. The bar is
+    never in the recording (record.py does the recording).
+The bar is a little window of its own, so it can still be clicked while the drawing lets the clicks through. It
+isn't see-through (its round corners are a mask): Windows can keep only such windows out of recordings.
 It knows nothing else about T-Notes: the app (the host) gives it its texts, fonts, settings and the folder for
-saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log(); and for
+saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log(); for
 the mouse button host.screen_picture() (the screen as it is now), host.focus(), host.open_tnotes() and
-host.shortcut_text().
+host.shortcut_text(); for recording host.recorder() (T-Notes' one record.Recorder, which outlives draw mode and
+tells T-Notes when a file is saved) and host.videos_folder().
 """
 from __future__ import annotations
 
@@ -29,8 +35,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, QSizeF, QTimer, Qt, Signal
 from PySide6.QtGui import (QColor, QCursor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QIcon, QImage,
-                           QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QRadialGradient)
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QToolButton, QWidget
+                           QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF, QRadialGradient,
+                           QRegion)
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QToolButton, QToolTip, QWidget
+
+import record
 
 COLOURS = {"red": "#ff3b30", "yellow": "#ffcc00", "green": "#34c759", "blue": "#0a84ff", "white": "#ffffff",
            "black": "#16171c"}                                    # keys 1 to 6
@@ -55,6 +64,9 @@ GLYPHS["home"] = ""         # Home: open T-Notes
 CROP_DIM = QColor(0, 0, 0, 115)   # how much darker the page gets around the area
 STEP_ASIDE_MS = 150               # how long the drawing and the bar are away while the screen is pictured again
 CROP_MIN = 8                      # the smallest area a corner or a side can make, in screen points
+BAR_RADIUS = 12                   # the bar's round corners
+REC_RED = "#ff3b30"               # the record button, and the frame around the area while it is recorded
+COUNT_FROM = 3                    # 3, 2, 1, then recording starts
 VK_ADD, VK_SUBTRACT, VK_OEM_PLUS, VK_OEM_MINUS = 0x6B, 0x6D, 0xBB, 0xBD
 
 
@@ -92,6 +104,27 @@ def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(glow)
         p.drawEllipse(QRectF(1 * s, 1 * s, 18 * s, 18 * s))
+    elif name == "record":                       # a red dot in a ring
+        p.setPen(QPen(QColor(colour), 1.5 * s))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QRectF(2.2 * s, 2.2 * s, 15.6 * s, 15.6 * s))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(REC_RED))
+        p.drawEllipse(QRectF(5.6 * s, 5.6 * s, 8.8 * s, 8.8 * s))
+    elif name == "stop":                         # a red square
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(REC_RED))
+        p.drawRoundedRect(QRectF(4.5 * s, 4.5 * s, 11 * s, 11 * s), 2 * s, 2 * s)
+    elif name == "gif":                          # "GIF" in a frame
+        box = QRectF(1.2 * s, 4.2 * s, 17.6 * s, 11.6 * s)
+        p.setPen(QPen(QColor(colour), 1.3 * s))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(box, 2.5 * s, 2.5 * s)
+        font = QFont("Segoe UI")
+        font.setPixelSize(max(6, round(7.6 * s)))
+        font.setWeight(QFont.Weight.Bold)
+        p.setFont(font)
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, "GIF")
     elif name.startswith("board-"):
         p.setPen(QPen(QColor("#8a8d99"), max(1.0, 0.9 * s)))
         p.setBrush(QColor("#000000" if name == "board-black" else "#ffffff"))
@@ -111,11 +144,25 @@ def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
 
 
 @functools.lru_cache(maxsize=None)
+def dimmed(pixmap: QPixmap) -> QPixmap:
+    """A button that can't be clicked now (undo with nothing to undo, GIF while a video is recorded) is fainter."""
+    faint = QPixmap(pixmap.size())
+    faint.setDevicePixelRatio(pixmap.devicePixelRatio())
+    faint.fill(Qt.GlobalColor.transparent)
+    p = QPainter(faint)
+    p.setOpacity(0.35)
+    p.drawPixmap(0, 0, pixmap)
+    p.end()
+    return faint
+
+
 def tool_icon(name: str) -> QIcon:
-    """Grey, white under the mouse and when chosen; a colour gets a ring when chosen. Sizes for 100 to 200 %."""
+    """Grey, white under the mouse and when chosen, faint when it can't be clicked; a colour gets a ring when chosen.
+    Sizes for 100 to 200 %."""
     icon = QIcon()
     for px in (20, 25, 30, 40):
         icon.addPixmap(icon_pixmap(name, px, GREY), QIcon.Mode.Normal, QIcon.State.Off)
+        icon.addPixmap(dimmed(icon_pixmap(name, px, GREY)), QIcon.Mode.Disabled, QIcon.State.Off)
         icon.addPixmap(icon_pixmap(name, px, WHITE), QIcon.Mode.Active, QIcon.State.Off)
         for mode in (QIcon.Mode.Normal, QIcon.Mode.Active):
             icon.addPixmap(icon_pixmap(name, px, WHITE, ring=True), mode, QIcon.State.On)
@@ -363,9 +410,10 @@ def short_path(path: Path) -> str:
 # ---------------------------------------------------------------- the tool bar
 
 class Toolbar(QFrame):
-    """The bar at the top: T-Notes, colours, the mouse and the tools, undo and clear, the boards, pictures, close.
-    It is a little window of its own, over the drawing: it stays (and can be clicked) when the mouse button lets the
-    drawing window go. It never takes the keys from the window that has them. Its edges move it."""
+    """The bar at the top: T-Notes, colours, the mouse and the tools, undo and clear, the boards, pictures,
+    recording, close. It is a little window of its own, over the drawing: it stays (and can be clicked) when the
+    mouse button lets the drawing window go. It never takes the keys from the window that has them. Its edges move
+    it. While recording it is kept out of the recording."""
 
     def __init__(self, canvas: "DrawWindow"):
         super().__init__(canvas, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -374,12 +422,15 @@ class Toolbar(QFrame):
         self.moved = False
         self._grab: QPointF | None = None
         self.setWindowTitle("T-Notes - draw bar")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)      # the round corners
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)         # also in mouse mode, when it isn't active
         self.setObjectName("drawBar")
         self.setStyleSheet("QFrame#drawBar { background: transparent; border: none; }"     # painted in paintEvent
-                           "QFrame#drawLine { background: #3a3b45; border: none; }")
+                           "QFrame#drawLine { background: #3a3b45; border: none; }"
+                           "QToolButton[recording=\"true\"] { color: #ff6b61; font-weight: 600;"
+                           " padding: 3px 8px 3px 6px; }")
+        self.rec_state = ("", "", False, "")       # what the record buttons show: kind, time (or 3, 2, 1),
+        #                                            saving, and draw mode's recording() then
         self.setCursor(Qt.CursorShape.SizeAllCursor)          # everything between the buttons moves the bar
         row = QHBoxLayout(self)
         row.setContentsMargins(10, 5, 10, 5)
@@ -428,6 +479,17 @@ class Toolbar(QFrame):
         self.copy.clicked.connect(canvas.copy)
         self.save = self._button("save", row=row)
         self.save.clicked.connect(canvas.save)
+        self._line(row)
+        self.record = self._button("record", row=row)
+        self.record.clicked.connect(lambda: canvas.toggle_recording("video"))
+        self.gif = self._button("gif", row=row)
+        self.gif.clicked.connect(lambda: canvas.toggle_recording("gif"))
+        font = QFont("Segoe UI")
+        font.setPointSizeF(9.5)
+        font.setWeight(QFont.Weight.DemiBold)
+        for button in (self.record, self.gif):
+            button.setFont(font)
+        self.timer_width = 34 + round(QFontMetricsF(font).horizontalAdvance("00:00")) + 16
         self._line(row)
         self.close_button = self._button("close", row=row)
         self.close_button.clicked.connect(canvas.finish)
@@ -483,6 +545,45 @@ class Toolbar(QFrame):
         home_key = self.canvas.host.shortcut_text("shortcut")
         self.home.setToolTip(f"{t('draw_home')}  ({home_key})" if home_key else t("draw_home"))
         self.setToolTip(t("draw_grip"))
+        kind = self.rec_state[0]
+        state = self.canvas.recording()
+        self.record.setToolTip(t("draw_record"))
+        self.gif.setToolTip(t("draw_gif"))
+        if state == "countdown":
+            (self.record if kind == "video" else self.gif).setToolTip(t("draw_rec_cancel"))
+        elif state:                                # recording: no tips (they would be in the recording)
+            for widget in [self] + self.findChildren(QWidget):
+                widget.setToolTip("")
+
+    def show_recording(self, kind: str, text: str = "", busy: bool = False) -> None:
+        """While recording (or counting down), the button of that kind is a stop button with the time (or 3, 2, 1)
+        beside it, and the other one waits. kind "": both as usual again. The buttons under the mouse stay put."""
+        state = (kind, text, busy, self.canvas.recording())
+        if self.rec_state == state:
+            return
+        self.rec_state = state
+        if state[3] == "recording":
+            QToolTip.hideText()                    # a tip is a window of its own: it would be in the recording
+        before = self.geometry()
+        for name, button in (("video", self.record), ("gif", self.gif)):
+            active = name == kind
+            button.setIcon(tool_icon("stop" if active else ("record" if name == "video" else "gif")))
+            button.setText(text if active else "")
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon if active
+                                      else Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setFixedSize(self.timer_width if active else 34, 34)
+            button.setEnabled(not kind or (active and not busy))
+            if button.property("recording") != active:
+                button.setProperty("recording", active)
+                button.style().unpolish(button)
+                button.style().polish(button)
+        self.retranslate()
+        self.adjustSize()
+        if self.width() != before.width() and self.isVisible():
+            rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+            self.move(before.right() + 1 - self.width() if rtl else before.x(), before.y())
+            self.moved = True                      # it stays where it is now (not in the middle)
+            self.place()
 
     def sync(self) -> None:
         """Shows what is chosen: the colour, the tool (or the mouse) and the board."""
@@ -495,13 +596,20 @@ class Toolbar(QFrame):
         self.clear.setEnabled(bool(c.page.items))
 
     def paintEvent(self, event):
-        """The dark bar with round corners (a see-through window doesn't paint a style sheet's background)."""
+        """The dark bar and its edge; the mask cuts its corners round."""
         p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#1b1c22"))
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(QColor("#3a3b45"), 1))
-        p.setBrush(QColor("#1b1c22"))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), BAR_RADIUS - 0.5, BAR_RADIUS - 0.5)
         p.end()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), BAR_RADIUS, BAR_RADIUS)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
     def place(self) -> None:
         """At the top in the middle of the drawing's screen, or where it was moved to (but never off that screen).
@@ -632,9 +740,12 @@ class InkWindow(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.drawImage(QPointF(0, 0), self.picture())
+        self.canvas.paint_record_frame(p)
         p.end()
 
     def show_toast(self, text: str, ms: int) -> None:
+        if self.canvas.recording() in ("countdown", "recording"):
+            return                                 # it would be in the recording
         self.toast.setText(text)
         self.toast.setFont(self.canvas.host.text_font(text, 10.5))
         self.toast.setMaximumWidth(min(720, max(240, self.width() - 80)))
@@ -642,6 +753,52 @@ class InkWindow(QWidget):
         self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 48)
         self.toast.show()
         self._toast_timer.start(ms)
+
+
+class Countdown(QWidget):
+    """3, 2, 1 in the middle of what will be recorded. It is gone before recording starts."""
+    SIZE = 132
+
+    def __init__(self, canvas: "DrawWindow"):
+        super().__init__(canvas, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setWindowTitle("T-Notes - countdown")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.number = 0
+
+    def show_number(self, number: int, centre: QPoint) -> None:
+        self.number = number
+        self.move(centre - QPoint(self.SIZE // 2, self.SIZE // 2))
+        self.show()
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setPen(QPen(QColor(REC_RED), 3))
+        p.setBrush(QColor(27, 28, 34, 220))
+        p.drawEllipse(QRectF(3, 3, self.SIZE - 6, self.SIZE - 6))
+        font = QFont("Segoe UI")
+        font.setPixelSize(64)
+        font.setWeight(QFont.Weight.DemiBold)
+        p.setFont(font)
+        p.setPen(QColor(WHITE))
+        p.drawText(QRectF(0, 0, self.SIZE, self.SIZE - 4), Qt.AlignmentFlag.AlignCenter, str(self.number))
+        p.end()
+
+
+def unique_path(folder: Path, name: str, suffix: str) -> Path:
+    """folder/name.suffix, or "name (2).suffix" and so on when that is taken."""
+    path, number = folder / f"{name}{suffix}", 2
+    while path.exists():
+        path, number = folder / f"{name} ({number}){suffix}", number + 1
+    return path
 
 
 # ---------------------------------------------------------------- the screen to draw on
@@ -708,9 +865,17 @@ class DrawWindow(QWidget):
         self._return_timer = QTimer(self)
         self._return_timer.setSingleShot(True)
         self._return_timer.timeout.connect(self._back_to_drawing)
+        self.recorder = host.recorder()            # T-Notes' one recorder: it outlives draw mode
+        self.rec_kind = ""                         # what this draw mode records: "video", "gif" or ""
+        self.rec_count = 0                         # 3, 2, 1 before it starts
+        self._rec_timer = QTimer(self)
+        self._rec_timer.setInterval(1000)
+        self._rec_timer.timeout.connect(self._count_down)
         self.bar = Toolbar(self)
         self.ink = InkWindow(self)
         self.crop_bar = CropBar(self)
+        self.countdown = Countdown(self)
+        self.recorder.changed.connect(self._recording_changed)
         self.toast = QLabel(self)
         self.toast.setObjectName("toast")
         self.toast.setWordWrap(True)
@@ -765,6 +930,15 @@ class DrawWindow(QWidget):
         self._done = True
         self.laser_timer.stop()
         self._return_timer.stop()
+        if self.rec_kind:                          # a recording is saved (T-Notes says where); 3, 2, 1 just stops
+            self.recorder.cancel() if self.rec_count else self.recorder.stop()
+            self._rec_timer.stop()
+            self.countdown.hide()
+            record.keep_out_of_recordings(self.bar, False)
+        try:
+            self.recorder.changed.disconnect(self._recording_changed)
+        except (RuntimeError, TypeError):
+            pass
         prefs = self.host.settings.get("draw")
         prefs = dict(prefs) if isinstance(prefs, dict) else {}
         if self.tool in REMEMBERED_TOOLS:
@@ -785,6 +959,8 @@ class DrawWindow(QWidget):
         if self.mouse_mode or self._done or busy:
             self.bar.sync()                        # a click while a line is still being drawn changes nothing
             return
+        if self.recording() == "recording":
+            self.recorder.hold(0.25)               # this window goes, the ink window comes
         self.mouse_mode = True
         self.page = self.pages["screen"]
         self.selected = self.hovered = None
@@ -826,6 +1002,8 @@ class DrawWindow(QWidget):
         if self._returning:
             return
         self._returning = True
+        if self.recording() == "recording":        # the recording keeps its last picture meanwhile
+            self.recorder.hold(wait_ms / 1000 + 0.35)
         self.ink.toast.hide()                      # the hint was for that time only
         self.ink.hide()
         self.bar.hide()
@@ -960,6 +1138,10 @@ class DrawWindow(QWidget):
                      QRectF(r.right(), r.top(), width - r.right(), r.height())):
             if part.width() > 0 and part.height() > 0:
                 p.drawRect(part)
+        if self.recording() in ("countdown", "recording"):
+            p.restore()
+            self.paint_record_frame(p)             # no white frame and no handles: they would be in it
+            return
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(QColor(0, 0, 0, 150), 3.0))
@@ -990,6 +1172,17 @@ class DrawWindow(QWidget):
             p.drawText(label, Qt.AlignmentFlag.AlignCenter, text)
         p.restore()
 
+    def paint_record_frame(self, p: QPainter) -> None:
+        """While the area is recorded (and during 3, 2, 1): a red frame just outside it, so it isn't recorded."""
+        if self.crop is None or self.recording() not in ("countdown", "recording"):
+            return
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        p.setPen(QPen(QColor(REC_RED), 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(self.crop.adjusted(-2, -2, 2, 2))
+        p.restore()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.layer = None
@@ -1006,6 +1199,8 @@ class DrawWindow(QWidget):
 
     # ---- messages
     def show_toast(self, text: str, ms: int = 2600) -> None:
+        if self.recording() in ("countdown", "recording"):
+            return                                 # it would be in the recording
         self.toast.setText(text)
         self.toast.setFont(self.host.text_font(text, 10.5))
         self.toast.setMaximumWidth(min(720, max(240, self.width() - 80)))
@@ -1017,6 +1212,13 @@ class DrawWindow(QWidget):
 
     def _place_toast(self) -> None:
         self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 48)
+
+    def notify(self, text: str, ms: int = 6000) -> None:
+        """A message from T-Notes (a recording was saved), where it can be seen now."""
+        if self.mouse_mode:
+            self.ink.show_toast(text, ms)
+        else:
+            self.show_toast(text, ms)
 
     # ---- choices
     def size_kind(self) -> str | None:
@@ -1237,8 +1439,8 @@ class DrawWindow(QWidget):
         self.crop = self._snap(rect) if rect is not None else None
         if self.crop is not None and self.crop.isEmpty():
             self.crop = None
-        if self.crop is None:
-            self.crop_bar.hide()
+        if self.crop is None or self.recording():
+            self.crop_bar.hide()                   # (while recording it would be in the recording)
         else:
             self.crop_bar.place(self.crop)
             self.crop_bar.show()
@@ -1276,7 +1478,10 @@ class DrawWindow(QWidget):
         self.setCursor(shapes.get(self.crop_part_at(point), Qt.CursorShape.CrossCursor))
 
     def _press_crop(self, point: QPointF) -> None:
-        """Inside the area moves it, a corner or a side resizes it, anywhere else makes a new one."""
+        """Inside the area moves it, a corner or a side resizes it, anywhere else makes a new one (not while it is
+        recorded)."""
+        if self.recording():
+            return
         part = self.crop_part_at(point)
         before = QRectF(self.crop) if self.crop is not None else None
         self.crop_drag = (part or "new", point, before if part else None, before)
@@ -1515,13 +1720,15 @@ class DrawWindow(QWidget):
             super().keyPressEvent(event)
 
     def escape(self) -> None:
-        """Esc stops what is going on first (a line, a change of the area, a chosen picture, the area); with nothing
-        going on it ends draw mode."""
+        """Esc stops what is going on first (a line, a change of the area, a recording, a chosen picture, the area);
+        with nothing going on it ends draw mode."""
         if self.current is not None:
             self.update(self._live_rect())
             self.current = None
         elif self.crop_drag is not None:
             self.set_crop(self.crop_drag[3])       # the area as it was before this drag
+        elif self.recording() in ("countdown", "recording"):
+            self.toggle_recording(self.rec_kind)   # stops (and saves) the recording, or the 3, 2, 1
         elif self.selected is not None and self.drag is None:
             self.selected = None
             self.update()
@@ -1546,9 +1753,7 @@ class DrawWindow(QWidget):
         name = time.strftime("T-Notes %Y-%m-%d %H.%M.%S")
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            path, number = folder / f"{name}.png", 2
-            while path.exists():
-                path, number = folder / f"{name} ({number}).png", number + 1
+            path = unique_path(folder, name, ".png")
             if not self.picture().save(str(path), "PNG"):
                 raise OSError("the picture could not be written")
         except OSError as error:
@@ -1557,6 +1762,110 @@ class DrawWindow(QWidget):
             return
         self.saved.append(path)
         self.show_toast(self.host.t("draw_saved", path=short_path(path)), 4500)
+
+    # ---- recording: a video, or a GIF of up to 5 seconds, of the screen or of the area
+    def recording(self) -> str:
+        """This draw mode's recording: "", "countdown" (3, 2, 1, until the recorder really starts), "recording" or
+        "saving"."""
+        if not self.rec_kind:
+            return ""
+        phase = self.recorder.phase
+        if self.rec_count or phase in ("preparing", "ready"):
+            return "countdown"
+        return phase if phase in ("recording", "saving") else ""
+
+    def toggle_recording(self, kind: str) -> None:
+        """The record and GIF buttons: start (after 3, 2, 1), stop the 3, 2, 1, or stop and save. On the screen page
+        the mouse is given back first, so what moves on the screen is recorded, with the drawing over it."""
+        state = self.recording()
+        if state == "countdown":
+            self._rec_timer.stop()
+            self.rec_count = 0
+            self.countdown.hide()
+            self.recorder.cancel()                 # when it is done, everything is as before
+            return
+        if state == "recording":
+            self.recorder.stop()
+            return
+        busy = self.current is not None or self.drag is not None or self.crop_drag is not None or self.erasing
+        if state or busy or self._done or self._returning or self.recorder.busy() or kind not in ("video", "gif"):
+            return
+        if self.page.name == "screen" and not self.mouse_mode:
+            self.use_mouse(hint=False)             # the real screen, with the drawing over it
+        area = QRectF(self.crop) if self.crop is not None else QRectF(self.rect())
+        folder = Path(self.host.videos_folder() if kind == "video" else self.host.pictures_folder())
+        path = unique_path(folder, time.strftime("T-Notes %Y-%m-%d %H.%M.%S"), ".mp4" if kind == "video" else ".gif")
+        if not self.recorder.prepare(kind, record.screen_rect(self, area), str(path)):
+            return
+        self.rec_kind = kind
+        self.rec_count = COUNT_FROM
+        self.toast.hide()
+        self.ink.toast.hide()
+        self.crop_bar.hide()
+        record.keep_out_of_recordings(self.bar, True)
+        self._rec_timer.start()
+        self._show_count()
+
+    def _show_count(self) -> None:
+        area = self.crop if self.crop is not None else QRectF(self.rect())
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):     # the tests and the README pictures
+            self.countdown.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        self.countdown.show_number(self.rec_count, self.mapToGlobal(area.center().toPoint()))
+        self.bar.show_recording(self.rec_kind, str(self.rec_count))
+        self.update()
+        self.ink.update()
+
+    def _count_down(self) -> None:
+        if self._done or not self.rec_kind:
+            self._rec_timer.stop()
+            return
+        self.rec_count -= 1
+        if self.rec_count > 0:
+            self._show_count()
+            return
+        self._rec_timer.stop()
+        self.countdown.hide()
+        QToolTip.hideText()
+        self.bar.show_recording(self.rec_kind, "0:00")
+        self.update()
+        self.ink.update()
+        QTimer.singleShot(150, self._rec_go)       # once the 3, 2, 1 is off the screen
+
+    def _rec_go(self) -> None:
+        if self._done or not self.rec_kind or self.recorder.phase not in ("preparing", "ready"):
+            return
+        if self._returning:                        # the drawing is just coming back: a moment later
+            QTimer.singleShot(100, self._rec_go)
+            return
+        self.recorder.go()
+
+    def _recording_changed(self) -> None:
+        """The recorder: ready, recording, a second went by, saving, done."""
+        if not self.rec_kind or self._done:
+            return
+        if not self.recorder.busy():
+            self._recording_done()
+            return
+        state = self.recording()
+        if state == "recording":
+            seconds = int(self.recorder.seconds)
+            self.bar.show_recording(self.rec_kind, f"{seconds // 60}:{seconds % 60:02d}")
+        elif state == "saving":
+            self.bar.show_recording(self.rec_kind, "…", busy=True)
+
+    def _recording_done(self) -> None:
+        """Saved, failed or stopped: the bar, the area and its little bar as before (T-Notes says what became of
+        it)."""
+        self.rec_kind = ""
+        self.rec_count = 0
+        self._rec_timer.stop()
+        self.countdown.hide()
+        record.keep_out_of_recordings(self.bar, False)
+        self.bar.show_recording("")
+        if self.crop is not None and not self.mouse_mode and not self._returning:
+            self.set_crop(self.crop)
+        self.update()
+        self.ink.update()
 
     # ---- picture files dragged in (from Explorer on another screen)
     def dragEnterEvent(self, event):
@@ -1582,7 +1891,9 @@ class DrawWindow(QWidget):
         picture = self.grab()
         if self.bar.isVisible():
             p = QPainter(picture)
-            p.drawPixmap(self.bar.pos() - self.geometry().topLeft(), self.bar.grab())
+            spot = self.bar.pos() - self.geometry().topLeft()
+            p.setClipRegion(self.bar.mask().translated(spot))          # its round corners
+            p.drawPixmap(spot, self.bar.grab())
             p.end()
         return picture
 
@@ -1601,7 +1912,8 @@ class DrawWindow(QWidget):
         tools = self.bar
         bar_buttons = {name: on_bar(button) for name, button in
                        [("home", tools.home), ("mouse", tools.mouse), ("undo", tools.undo), ("clear", tools.clear),
-                        ("copy", tools.copy), ("close", tools.close_button), ("white", tools.boards["white"])]
+                        ("copy", tools.copy), ("close", tools.close_button), ("white", tools.boards["white"]),
+                        ("record", tools.record), ("gif", tools.gif)]
                        + list(tools.tools.items()) + [(f"colour-{n}", b) for n, b in tools.colours.items()]}
         place = tools.pos() - self.geometry().topLeft()
         return {"visible": self.isVisible(), "page": self.page.name, "tool": self.tool, "colour": self.colour,
@@ -1612,6 +1924,7 @@ class DrawWindow(QWidget):
                 "selected": rect(self.selected.rect) if self.selected is not None else None,
                 "undo": len(self.page.undo), "saved": [str(path) for path in self.saved],
                 "toast": self.toast.text() if self.toast.isVisible() else "",
+                "ink_toast": self.ink.toast.text() if self.ink.toast.isVisible() else "",
                 "geometry": [self.x(), self.y(), self.width(), self.height()], "ratio": self.devicePixelRatioF(),
                 "laser": len(self.trail), "bar": [place.x(), place.y(), tools.width(), tools.height()],
                 "bar_shown": tools.isVisible(), "bar_buttons": bar_buttons,
@@ -1619,4 +1932,11 @@ class DrawWindow(QWidget):
                 "mouse": self.mouse_mode, "returning": self._returning, "ink": self.ink.isVisible(),
                 "crop": rect(self.crop) if self.crop is not None else None,
                 "crop_bar": rect(QRectF(bar.geometry())) if bar.isVisible() else None,
-                "crop_buttons": buttons if bar.isVisible() else None, "cursor": self.cursor().shape().name}
+                "crop_buttons": buttons if bar.isVisible() else None, "cursor": self.cursor().shape().name,
+                "recording": self.recording(), "rec_kind": self.rec_kind, "rec_count": self.rec_count,
+                "rec_phase": self.recorder.phase, "rec_seconds": round(self.recorder.seconds, 2),
+                "rec_frames": self.recorder.frames, "rec_path": self.recorder.path,
+                "countdown": self.countdown.isVisible(), "bar_kept_out": record.kept_out(tools),
+                "rec_buttons": {name: [button.text(), button.isEnabled(), bool(button.property("recording"))]
+                                for name, button in (("record", tools.record), ("gif", tools.gif))},
+                "tips": bool(tools.record.toolTip())}
