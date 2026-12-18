@@ -7,6 +7,7 @@ Uses a temporary folder, never the real t-notes.db.
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+os.environ.setdefault("T_NOTES_HOME", tempfile.mkdtemp(prefix="tnotes-store-check-"))   # a Mac: a test Keychain key
 
 import store as st  # noqa: E402
 import vault as vt  # noqa: E402
@@ -203,6 +205,8 @@ def main() -> int:
         reopened = st.Store(folder / "t-notes.db")
         check("everything is still there after reopening", len(reopened.clips()) > 0 and len(reopened.notes()) == 1)
         reopened.close()
+    if vt.IS_MAC:
+        vt.forget_mac_key()                       # the test's own Keychain key goes again
     print()
     print("all good" if not failures else f"{len(failures)} failed: {', '.join(failures)}")
     return 1 if failures else 0

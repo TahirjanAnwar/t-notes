@@ -740,7 +740,9 @@ def checks(app: QApplication) -> int:
           and (state["bar_kept_out"] or QGuiApplication.platformName() == "offscreen")      # (no real windows)
           and not w.ink.toast.isVisible(), f"{state['crop']} {state['crop_bar']} kept out {state['bar_kept_out']}")
     w._rec_timer.setInterval(80)                             # the checks don't wait whole seconds for 3, 2, 1
-    wait_for(app, lambda: rec.phase == "recording", 5)
+    # (the recorder's thread says "recording" first; draw mode hears it a moment later, through Qt's event loop)
+    wait_for(app, lambda: rec.phase == "recording" and w.state()["recording"] == "recording"
+             and not w.state()["tips"], 5)
     state = w.state()
     check("after 3, 2, 1 it records: the button is a stop button with the time, the bar has no tips",
           state["recording"] == "recording" and not state["countdown"] and state["rec_buttons"]["record"][0] == "0:00"

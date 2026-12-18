@@ -275,8 +275,10 @@ def _guid(name: str):
     return value
 
 
-def _com(obj: c_void_p, index: int, argtypes: tuple = (), *args, restype=ctypes.HRESULT):
-    """Calls a method of a COM object by its place in the object's table (a failure raises OSError)."""
+def _com(obj: c_void_p, index: int, argtypes: tuple = (), *args, restype=None):
+    """Calls a method of a COM object by its place in the object's table (a failure raises OSError). Windows only:
+    restype defaults to HRESULT, which only Windows' ctypes has."""
+    restype = restype or ctypes.HRESULT
     key = (index, argtypes, restype)
     prototype = _prototypes.get(key)
     if prototype is None:
