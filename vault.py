@@ -4,18 +4,30 @@ A secret is locked twice over. Windows DPAPI (CryptProtectData) ties it to this 
 from the PIN (scrypt, slow on purpose) goes in as DPAPI's extra secret. So a copied t-notes.db opens nowhere else,
 and on this PC the PIN is still needed. The PIN itself is never stored, only a small check value locked with it.
 Nothing to install: ctypes and hashlib come with Python.
+
+On a Mac a random key in the user's Keychain (through keyring) takes DPAPI's place: the secret is encrypted with a
+key made from both (HMAC-SHA256 in counter mode, with an HMAC check), so again a copied t-notes.db opens nowhere
+else, and the PIN is still needed. A test copy (T_NOTES_HOME) keeps its key under a Keychain name of its own.
 """
 from __future__ import annotations
 
 import ctypes
 import hashlib
+import hmac
 import os
 import sys
 import time
 import unicodedata
-from ctypes import wintypes
 
-AVAILABLE = sys.platform == "win32"
+if sys.platform == "win32":
+    from ctypes import wintypes
+
+IS_MAC = sys.platform == "darwin"
+AVAILABLE = sys.platform == "win32" or IS_MAC
+KEYCHAIN_SERVICE = "T-Notes" + (f" test {hashlib.sha1(os.environ['T_NOTES_HOME'].encode()).hexdigest()[:10]}"
+                                if os.environ.get("T_NOTES_HOME") else "")
+KEYCHAIN_ACCOUNT = "secret codes key"
+MAC_MAGIC = b"TNm1"
 MIN_PIN = 4
 IDLE_SECONDS = 5 * 60           # unlocked secrets lock again after 5 minutes without use
 CHECK = b"T-Notes PIN check v1"
@@ -24,10 +36,10 @@ CRYPTPROTECT_UI_FORBIDDEN = 0x01
 
 
 class _Blob(ctypes.Structure):
-    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]       # DWORD, pointer
 
 
-if AVAILABLE:
+if sys.platform == "win32":
     _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _crypt32.CryptProtectData.argtypes = [ctypes.POINTER(_Blob), wintypes.LPCWSTR, ctypes.POINTER(_Blob),
@@ -52,7 +64,62 @@ def _take(blob: _Blob) -> bytes:
         _kernel32.LocalFree(ctypes.cast(blob.pbData, ctypes.c_void_p))
 
 
+def _mac_machine_key(make: bool = True) -> bytes | None:
+    """The Mac's half of the lock: a random key in the user's Keychain (made the first time)."""
+    import keyring
+    value = keyring.get_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+    if not value and make:
+        value = os.urandom(32).hex()
+        keyring.set_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, value)
+    return bytes.fromhex(value) if value else None
+
+
+def forget_mac_key() -> None:
+    """Takes a test copy's key out of the Keychain again (the tests)."""
+    import keyring
+    try:
+        keyring.delete_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+    except Exception:  # noqa: BLE001 - not there
+        pass
+
+
+def _mac_keys(machine: bytes, entropy: bytes) -> tuple[bytes, bytes]:
+    key = hmac.new(machine, b"T-Notes secret codes" + entropy, hashlib.sha256).digest()
+    return hmac.new(key, b"encrypt", hashlib.sha256).digest(), hmac.new(key, b"check", hashlib.sha256).digest()
+
+
+def _mac_stream(key: bytes, nonce: bytes, length: int) -> bytes:
+    blocks = [hmac.new(key, nonce + counter.to_bytes(8, "big"), hashlib.sha256).digest()
+              for counter in range((length + 31) // 32)]
+    return b"".join(blocks)[:length]
+
+
+def _mac_protect(data: bytes, entropy: bytes) -> bytes:
+    secret, check = _mac_keys(_mac_machine_key(), entropy)
+    nonce = os.urandom(16)
+    locked = bytes(a ^ b for a, b in zip(data, _mac_stream(secret, nonce, len(data))))
+    return MAC_MAGIC + nonce + locked + hmac.new(check, MAC_MAGIC + nonce + locked, hashlib.sha256).digest()
+
+
+def _mac_unprotect(data: bytes, entropy: bytes) -> bytes | None:
+    if len(data) < 52 or not data.startswith(MAC_MAGIC):
+        return None
+    machine = _mac_machine_key(make=False)
+    if machine is None:
+        return None
+    secret, check = _mac_keys(machine, entropy)
+    nonce, locked, tag = data[4:20], data[20:-32], data[-32:]
+    if not hmac.compare_digest(tag, hmac.new(check, MAC_MAGIC + nonce + locked, hashlib.sha256).digest()):
+        return None
+    return bytes(a ^ b for a, b in zip(locked, _mac_stream(secret, nonce, len(locked))))
+
+
 def protect(data: bytes, entropy: bytes) -> bytes:
+    if IS_MAC:
+        try:
+            return _mac_protect(data, entropy)
+        except Exception as error:  # noqa: BLE001 - the Keychain said no
+            raise OSError(f"the Keychain couldn't be used: {error}") from error
     plain, keep_plain = _blob(data)
     extra, keep_extra = _blob(entropy)
     out = _Blob()
@@ -63,7 +130,13 @@ def protect(data: bytes, entropy: bytes) -> bytes:
 
 
 def unprotect(data: bytes, entropy: bytes) -> bytes | None:
-    """The original bytes, or None when the PIN key (entropy) or the Windows account doesn't fit."""
+    """The original bytes, or None when the PIN key (entropy) or the Windows account (the Mac's Keychain key)
+    doesn't fit."""
+    if IS_MAC:
+        try:
+            return _mac_unprotect(data, entropy)
+        except Exception:  # noqa: BLE001 - the Keychain said no
+            return None
     locked, keep_locked = _blob(data)
     extra, keep_extra = _blob(entropy)
     out = _Blob()

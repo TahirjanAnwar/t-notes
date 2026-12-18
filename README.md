@@ -1,7 +1,7 @@
 # T-Notes
 
-Your day plan, notes, screenshots, clipboard and codes in one small window, for Windows 10 and 11.
-Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it.
+Your day plan, notes, screenshots, clipboard and codes in one small window, for Windows 10 and 11 and for Macs.
+Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it (on a Mac: **⌘⌥N**).
 Press **Ctrl+Alt+D** to draw on the screen: to show something in a presentation, a video call or a recording.
 It can also record the screen as a video, or as a short GIF.
 
@@ -107,8 +107,14 @@ Teams or Meet, and screen recordings have it too.
 
 ## Download
 
-Get **`T-Notes.exe`** from the **[Releases page](https://github.com/TahirjanAnwar/t-notes/releases/latest)**.
-Nothing else is needed: no Python, no Git. It works on Windows 10 and 11 (64-bit).
+Get it from the **[Releases page](https://github.com/TahirjanAnwar/t-notes/releases/latest)**. Nothing else is needed:
+no Python, no Git.
+
+- Windows 10 and 11 (64-bit): **`T-Notes.exe`**
+- Mac with Apple Silicon (M1 and newer), macOS 11 and newer: **`T-Notes-mac-AppleSilicon.dmg`**
+- Mac with Intel, macOS 10.15 Catalina and newer: **`T-Notes-mac-Intel.dmg`**
+
+### On Windows
 
 1. Put `T-Notes.exe` where you want to keep it (Documents, for example) and double-click it.
 2. The first time, Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**.
@@ -117,6 +123,22 @@ Nothing else is needed: no Python, no Git. It works on Windows 10 and 11 (64-bit
    You can turn that off in the ⋯ menu (**Start T-Notes when Windows starts**).
 
 If you move `T-Notes.exe` to another folder later, double-click it once in its new place.
+
+### On a Mac
+
+1. Open the `.dmg` and drag **T-Notes** onto **Applications**.
+2. The first time, macOS says it can't check the app, because T-Notes isn't signed with a paid Apple account:
+   - macOS 10.15 to 14: in Applications, right-click (or Control-click) **T-Notes**, choose **Open**, then **Open**.
+   - macOS 15 and newer: open T-Notes once, then go to **System Settings → Privacy & Security** and click
+     **Open Anyway**.
+3. T-Notes lives in the menu bar at the top (its blue note). Press **⌘⌥N** in any app to open it, **⌘⌥D** to draw.
+   It starts by itself when you log in; untick **Start T-Notes when Windows starts** in the ⋯ menu to stop that.
+4. Draw mode and recording need the **Screen Recording** permission. macOS asks the first time: switch T-Notes on
+   under **System Settings → Privacy & Security → Screen Recording**, then quit T-Notes (⋯ menu → **Quit**) and open
+   it again. Without it, draw mode only sees your desktop picture (the white and black boards still work).
+
+On a Mac the keys use ⌘ where Windows uses Ctrl: ⌘C and ⌘S copy and save in draw mode, ⌘ + the mouse wheel zooms a
+note. A new version doesn't install itself there: its Update button opens the download page.
 
 ### From GitHub with Python
 
@@ -143,8 +165,10 @@ download the new `T-Notes.exe`, put it in place of the old one and start it.
 
 ## Your data
 
-Everything stays on this PC, in `%APPDATA%\T-Notes\t-notes.db`, with a copy each day in `backups\` (the last 14 days).
-Secret codes are locked with your PIN and your Windows account, so they open only on this PC.
+Everything stays on this PC, in `%APPDATA%\T-Notes\t-notes.db` (on a Mac `~/Library/Application Support/T-Notes`),
+with a copy each day in `backups\` (the last 14 days).
+Secret codes are locked with your PIN and your Windows account (on a Mac: a key in your Keychain), so they open only
+on this computer.
 If you forget the PIN, the locked codes can't be opened: "Forgot PIN?" deletes them and you make a new PIN.
 Bank passwords belong in a password manager, not here.
 
@@ -169,10 +193,15 @@ English, Uyghur, Turkish, Arabic and Dutch (⋯ menu → Language).
   (Media Foundation), GIFs with Pillow
 - `pictures.py`: saving pictures as PNG, JPG (Pillow) or the smaller of the two; Quick view's little pictures; the
   Recycle Bin
-- `store.py`: everything T-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt)
-- `winkeys.py`: the system-wide shortcuts and bringing a window to the front (Win32 through ctypes)
+- `store.py`: everything T-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt; on a
+  Mac a Keychain key + scrypt)
+- `winkeys.py`: the system-wide shortcuts and bringing a window to the front (Win32 through ctypes); `mackeys.py` the
+  same on a Mac (Carbon hot keys, AppKit), and draw mode's place over the menu bar
+- `icons.py`: the icons as small drawings, where the Windows icon font isn't there (a Mac)
 - `locales/*.json`: the app's texts in five languages
-- `tnotes.spec` and `tools\build_exe.cmd`: build the one-file `dist\T-Notes.exe` for the Releases page (PyInstaller)
+- `tnotes.spec` and `tools\build_exe.cmd`: build the one-file `dist\T-Notes.exe` for the Releases page (PyInstaller);
+  `tools/build_mac.sh` builds `T-Notes.app` and its `.dmg` on a Mac (with `requirements-mac.txt`). GitHub builds all
+  three for a release (`.github/workflows/build.yml`): a tag like `v1.7.0` makes a draft release with them
 
 Checks:
 
@@ -197,6 +226,8 @@ Checks:
   updates itself with `git pull`. Build `dist\T-Notes.exe` first.
 - `tnotes.py --screenshot DIR` with `T_NOTES_HOME` set: pictures of the window in every language, and of draw mode,
   with sample data
+- `check_mac.py` (on a Mac; GitHub runs it before each Mac build): the shortcuts, the Keychain lock, the login item,
+  recording through Apple's encoder, the icons and the clipboard's private mark
 
 ## License
 

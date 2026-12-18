@@ -1,0 +1,109 @@
+# Builds T-Notes.exe (Windows) and the two Mac .dmg files (Apple Silicon, Intel) for a release.
+# Push a tag like v1.7.0, or "Run workflow" with a release tag: the files go into a DRAFT release, which is checked
+# (the Mac .dmg on a real Mac) and then published by hand. "Run workflow" without a tag, or a push to a branch
+# called build-..., only builds the files (see the run's artifacts). Made from Terjiman's build.yml.
+name: Build T-Notes
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["build-*"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Tag for a draft release, like v1.7.0 (empty: only build the files)"
+        required: false
+        default: ""
+      mac_arm64_runner:
+        description: "GitHub Mac for the Apple Silicon build (when GitHub retires one, give a newer label here)"
+        required: false
+        default: "macos-26"
+      mac_intel_runner:
+        description: "GitHub Mac for the Intel build"
+        required: false
+        default: "macos-26-intel"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (as setup.cmd does)
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --disable-pip-version-check -r requirements.txt
+      - name: Checks
+        run: |
+          .venv\Scripts\python.exe tools\check_store.py
+          .venv\Scripts\python.exe tools\check_draw.py
+      - name: Build T-Notes.exe (as tools\build_exe.cmd does, with only Windows' own folders on PATH)
+        shell: cmd
+        run: tools\build_exe.cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T-Notes-windows
+          path: dist/T-Notes.exe
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ${{ inputs.mac_arm64_runner || 'macos-26' }}
+          - arch: x86_64
+            runner: ${{ inputs.mac_intel_runner || 'macos-26-intel' }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python 3.11 from python.org (Intel and Apple Silicon, runs on macOS 10.9+)
+        run: |
+          curl -fsSLo python.pkg https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg
+          sudo installer -pkg python.pkg -target /
+      - name: Build T-Notes.app and the .dmg
+        run: bash tools/build_mac.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T-Notes-mac-${{ matrix.arch }}
+          path: |
+            dist-${{ matrix.arch }}/*.dmg
+            dist-${{ matrix.arch }}/screenshots/
+      - uses: actions/upload-artifact@v4          # what the checks left, to look at (also when something failed)
+        if: always()
+        with:
+          name: checks-mac-${{ matrix.arch }}
+          if-no-files-found: ignore
+          path: |
+            build-${{ matrix.arch }}/check-draw/
+            build-${{ matrix.arch }}/home/t-notes.log
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      # A new draft, or (building the same tag again before it is published) the draft's files are replaced and
+      # it moves to this commit. A published release is never changed: creating it again fails.
+      - name: Draft release with the downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release || github.ref_name }}
+        run: |
+          files=(artifacts/T-Notes-windows/T-Notes.exe artifacts/T-Notes-mac-arm64/*.dmg artifacts/T-Notes-mac-x86_64/*.dmg)
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+            gh release upload "$TAG" --clobber "${files[@]}"
+            gh release edit "$TAG" --target "$GITHUB_SHA"
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "T-Notes ${TAG#v}" \
+              --notes-file docs/release-notes.md "${files[@]}"
+          fi

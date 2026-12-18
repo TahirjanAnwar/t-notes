@@ -33,6 +33,7 @@ import hashlib
 import html
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -45,20 +46,29 @@ from pathlib import Path
 
 APP_NAME = "T-Notes"
 APP_ID = "TProduction.TNotes"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 IS_WINDOWS = sys.platform == "win32"
-FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe (tnotes.spec), not the source copy
+IS_MAC = sys.platform == "darwin"
+FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe / T-Notes.app (tnotes.spec)
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
-RESOURCES = Path(getattr(sys, "_MEIPASS", APP_DIR))   # the texts and the icon: inside the built exe when frozen
-HOME = (Path(os.environ["T_NOTES_HOME"]).resolve() if os.environ.get("T_NOTES_HOME")
-        else Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME)
+RESOURCES = Path(getattr(sys, "_MEIPASS", APP_DIR))   # the texts and the icon: inside the built app when frozen
+
+
+def default_home() -> Path:
+    """%APPDATA%\\T-Notes on Windows, ~/Library/Application Support/T-Notes on a Mac."""
+    if IS_MAC:
+        return Path.home() / "Library" / "Application Support" / APP_NAME
+    return Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME
+
+
+HOME = Path(os.environ["T_NOTES_HOME"]).resolve() if os.environ.get("T_NOTES_HOME") else default_home()
 DB_PATH = HOME / "t-notes.db"
 SETTINGS_PATH = HOME / "settings.json"
 LOG_PATH = HOME / "t-notes.log"
 BACKUP_DIR = HOME / "backups"
-ICON_PATH = RESOURCES / "assets" / "t-notes.ico"
+ICON_PATH = RESOURCES / "assets" / ("t-notes.ico" if IS_WINDOWS else "t-notes.png")
 TEST = os.environ.get("T_NOTES_TEST") == "1"
-CAN_AUTOSTART = IS_WINDOWS and not os.environ.get("T_NOTES_HOME")     # test copies never touch the start-up list
+CAN_AUTOSTART = (IS_WINDOWS or IS_MAC) and not os.environ.get("T_NOTES_HOME")   # test copies never touch it
 SERVER_NAME = "T-Notes-" + hashlib.sha1(f"{getpass.getuser()}|{HOME}".lower().encode()).hexdigest()[:12]
 
 from PySide6.QtCore import (QByteArray, QDate, QLocale, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize,
@@ -73,11 +83,16 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDockWidget, QF
                                QTextEdit, QToolButton, QVBoxLayout, QWidget)
 
 import draw
+import icons
 import pictures
 import record
 import store as st
 import vault as vt
-import winkeys as keys
+
+if IS_MAC:
+    import mackeys as keys     # Carbon shortcuts, AppKit windows and focus
+else:
+    import winkeys as keys     # RegisterHotKey, Win32 windows and focus
 
 LANGUAGE_ORDER = ["en", "ug", "tr", "ar", "nl"]
 RTL_LANGUAGES = {"ug", "ar"}
@@ -86,9 +101,10 @@ UYGHUR_FONTS = ["UKIJ Tuz Tom", "ALKATIP Basma Tom", "Microsoft Uighur"]
 UYGHUR_LETTERS = re.compile("[ەۆۇۈۋېڭھ]")   # letters only Uyghur uses
 _ARABIC = "؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿"
 ARABIC_RUN = re.compile(f"[{_ARABIC}](?:[{_ARABIC}\\s\\d.,!?:;()«»\\-]*[{_ARABIC}])?")
-UI_FAMILY = "Segoe UI"
+UI_FAMILY = "Segoe UI" if IS_WINDOWS else ""      # a Mac: its own system font
+SIZE_SCALE = 1.3 if IS_MAC else 1.0   # macOS counts 72 points per inch, Windows 96: the same text looks smaller there
 GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
-MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Courier New"]
+MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Menlo", "Monaco", "Courier New"]
 DEFAULTS = {"language": "ug", "shortcut": "Ctrl+Alt+N", "keep_copies": True, "clip_limit": 50, "on_top": False,
             "geometry": "", "splits": {}, "expanded": "", "autostart_done": False,
             "draw_shortcut": "Ctrl+Alt+D", "draw": {}, "draw_hint_done": False, "note_zoom": 100,
@@ -178,22 +194,37 @@ class Settings:
             log(f"settings not saved: {error}")
 
 
-# ---------------------------------------------------------------- start with Windows
+# ---------------------------------------------------------------- start with Windows (or at a Mac's login)
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / "com.tproduction.tnotes.plist"
 
 
 def launch_command(*extra: str) -> list[str]:
     if FROZEN:
-        return [sys.executable, *extra]           # the built T-Notes.exe, wherever it was put
+        return [sys.executable, *extra]           # T-Notes.exe wherever it was put, or T-Notes.app/Contents/MacOS
     exe = APP_DIR / "T-Notes.exe"
-    if exe.exists():
+    if IS_WINDOWS and exe.exists():
         return [str(exe), *extra]
-    return [str(Path(sys.executable).with_name("pythonw.exe")), str(APP_DIR / "tnotes.py"), *extra]
+    python = Path(sys.executable).with_name("pythonw.exe") if IS_WINDOWS else Path(sys.executable)
+    return [str(python), str(APP_DIR / "tnotes.py"), *extra]
+
+
+def launch_agent() -> bytes:
+    """The LaunchAgent that makes macOS start T-Notes (in the menu bar) when the user logs in."""
+    import plistlib
+    return plistlib.dumps({"Label": "com.tproduction.tnotes", "ProgramArguments": launch_command("--tray"),
+                           "RunAtLoad": True})
 
 
 def autostart_value() -> str:
-    """The command Windows runs at sign-in, or "" when T-Notes doesn't start with Windows."""
+    """The command run at sign-in (Windows) or login (Mac), or "" when T-Notes doesn't start by itself."""
+    if IS_MAC:
+        try:
+            import plistlib
+            return subprocess.list2cmdline(plistlib.loads(LAUNCH_AGENT.read_bytes()).get("ProgramArguments") or [])
+        except (OSError, ValueError):
+            return ""
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
@@ -207,6 +238,13 @@ def autostart_enabled() -> bool:
 
 
 def set_autostart(on: bool) -> None:
+    if IS_MAC:
+        if on:
+            LAUNCH_AGENT.parent.mkdir(parents=True, exist_ok=True)
+            LAUNCH_AGENT.write_bytes(launch_agent())
+        elif LAUNCH_AGENT.exists():
+            LAUNCH_AGENT.unlink()
+        return
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if on:
@@ -225,6 +263,7 @@ RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 UPDATE_CHECK_HOURS = 6
 EXE_ASSET = "T-Notes.exe"                                  # what the built exe downloads from a release
+MAC_ASSET = "T-Notes-mac-AppleSilicon.dmg" if platform.machine() == "arm64" else "T-Notes-mac-Intel.dmg"
 GIT_COPY = not FROZEN and (APP_DIR / ".git").exists()     # a copy from GitHub updates with git pull
 LAUNCHER_SOURCES = {"launcher/TNotesLauncher.cs", "assets/t-notes.ico"}
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / r"Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -296,8 +335,9 @@ def release_news(body: str) -> list[str]:
 
 
 def release_asset(release: dict) -> dict:
-    """The T-Notes.exe of a release, or {} when the release doesn't have one (yet)."""
-    return next((a for a in release.get("assets") or [] if isinstance(a, dict) and a.get("name") == EXE_ASSET), {})
+    """The T-Notes.exe of a release (a Mac: its .dmg), or {} when the release doesn't have one (yet)."""
+    wanted = MAC_ASSET if IS_MAC else EXE_ASSET
+    return next((a for a in release.get("assets") or [] if isinstance(a, dict) and a.get("name") == wanted), {})
 
 
 def new_exe_path() -> Path:
@@ -370,7 +410,7 @@ def pull_update() -> tuple[str, str]:
                                     "--disable-pip-version-check", "-r", "requirements.txt"], timeout=1800)
         if code != 0:
             return "upd_pip_failed", short(err or out)
-    if changed & LAUNCHER_SOURCES:
+    if changed & LAUNCHER_SOURCES and IS_WINDOWS:
         error = rebuild_launcher()
         if error:
             return "upd_build_failed", error
@@ -468,12 +508,14 @@ class Fonts:
         self.mono_family = next((f for f in MONO_FAMILIES if f in families), "")
 
     def text(self, text: str, size: float) -> QFont:
-        """The font for a piece of text: a Uyghur font when it is Uyghur, otherwise Segoe UI."""
+        """The font for a piece of text: a Uyghur font when it is Uyghur, otherwise Segoe UI (a Mac: its system
+        font; for Uyghur without a Uyghur font, macOS picks one itself)."""
+        size *= SIZE_SCALE
         if self.uyghur and UYGHUR_LETTERS.search(text or ""):
             font = QFont(self.uyghur)
             font.setPointSizeF(size * self.scale)
         else:
-            font = QFont(UI_FAMILY)
+            font = QFont(UI_FAMILY) if UI_FAMILY else QFont()
             font.setPointSizeF(size)
         return font
 
@@ -483,7 +525,7 @@ class Fonts:
     def mono(self, size: float = 9.5) -> QFont:
         font = QFont(self.mono_family) if self.mono_family else QFont()
         font.setStyleHint(QFont.StyleHint.Monospace)
-        font.setPointSizeF(size)
+        font.setPointSizeF(size * SIZE_SCALE)
         return font
 
 
@@ -494,6 +536,8 @@ def glyph_family() -> str:
 
 
 def glyph_pixmap(glyph: str, px: int, color: str) -> QPixmap:
+    if not glyph_family() and icons.has(glyph):     # no Windows icon font (a Mac): the same icons, as drawings
+        return icons.pixmap(glyph, px, color)
     pixmap = QPixmap(px, px)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -634,8 +678,20 @@ def parse_shortcut(text: str) -> tuple[int, int] | None:
     key = key.value if hasattr(key, "value") else int(key)
     mods = combination.keyboardModifiers()
     km = Qt.KeyboardModifier
-    return keys.shortcut_to_windows(key, bool(mods & km.ControlModifier), bool(mods & km.ShiftModifier),
+    return keys.shortcut_to_native(key, bool(mods & km.ControlModifier), bool(mods & km.ShiftModifier),
                                     bool(mods & km.AltModifier), bool(mods & km.MetaModifier))
+
+
+def mac_keys(text: str) -> str:
+    """Mac keyboards use Cmd where Windows uses Ctrl: "Ctrl+Z" in a text reads "⌘Z" on a Mac."""
+    return text.replace("Ctrl+", "⌘").replace("Ctrl + ", "⌘ + ") if IS_MAC else text
+
+
+# What Windows calls the Recycle Bin is the Trash on a Mac (in each language as macOS says it; Uyghur's word fits both)
+MAC_WORDS = {"en": [("Recycle Bin", "Trash")],
+             "tr": [("Geri Dönüşüm Kutusu'na", "Çöp Sepeti'ne"), ("Geri Dönüşüm Kutusu", "Çöp Sepeti")],
+             "ar": [("سلة المحذوفات", "سلة المهملات")],
+             "nl": [("Prullenbak", "Prullenmand"), ("prullenbak", "prullenmand")]}
 
 
 def shortcut_label(text: str) -> str:
@@ -651,6 +707,11 @@ PRIVATE_MARKS = ("ExcludeClipboardContentFromMonitorProcessing", "Clipboard View
 
 def is_private(mime: QMimeData) -> bool:
     """True for copies that ask not to be kept: password managers (and T-Notes' own secrets) mark them."""
+    if IS_MAC:
+        try:
+            return keys.pasteboard_private()
+        except Exception:  # noqa: BLE001
+            return False
     for name in mime.formats():
         if any(mark in name for mark in PRIVATE_MARKS):
             return True
@@ -662,7 +723,8 @@ def is_private(mime: QMimeData) -> bool:
 
 
 def mark_private(mime: QMimeData) -> None:
-    """The same marks password managers use: not in Win+V history, not synced, not kept by clipboard tools."""
+    """The same marks password managers use: not in Win+V history, not synced, not kept by clipboard tools. (A Mac
+    marks the clipboard itself, after the copy: TNotes.set_clipboard.)"""
     if IS_WINDOWS:
         zero = QByteArray(b"\x00\x00\x00\x00")
         mime.setData(WIN_MIME.format("ExcludeClipboardContentFromMonitorProcessing"), QByteArray(b"\x01"))
@@ -2149,7 +2211,7 @@ class QuickCard(Card):
         if shot["kind"] in ("video", "gif"):          # a little label: ▶ 0:12 or GIF
             seconds = round(shot["seconds"] or 0)
             text = f"▶ {seconds // 60}:{seconds % 60:02d}" if shot["kind"] == "video" else "GIF"
-            font = QFont(UI_FAMILY)
+            font = QFont(UI_FAMILY) if UI_FAMILY else QFont()
             font.setPixelSize(round(10 * ratio))
             font.setWeight(QFont.Weight.DemiBold)
             p.setFont(font)
@@ -2301,8 +2363,8 @@ class MainWindow(QWidget):
         logo.setPixmap(owner.icon.pixmap(24, 24))
         name = QLabel(APP_NAME)
         name.setObjectName("appName")
-        font = QFont(UI_FAMILY)
-        font.setPointSizeF(12)
+        font = QFont(UI_FAMILY) if UI_FAMILY else QFont()
+        font.setPointSizeF(12 * SIZE_SCALE)
         font.setWeight(QFont.Weight.DemiBold)
         name.setFont(font)
         self.hint = QLabel()
@@ -2697,6 +2759,7 @@ class TNotes(QObject):
         self._recorder: record.Recorder | None = None    # draw mode's recordings (made the first time one is)
         self.last_recording = ""                        # the last video or GIF saved
         self._draw_waiting = False                      # draw mode starts in a moment (once T-Notes stepped aside)
+        self._screen_permission_missing = False         # a Mac without the Screen Recording permission
         self._show_after_drawing = False                # T-Notes stepped aside for draw mode and comes back after
         self._first_show = True
         self._told_tray = False
@@ -2758,7 +2821,7 @@ class TNotes(QObject):
         if not self.server.listen(SERVER_NAME):
             log(f"single-instance server not started: {self.server.errorString()}")
         self.server.newConnection.connect(self._on_connection)
-        if IS_WINDOWS:
+        if IS_WINDOWS or IS_MAC:
             self.hotkeys = keys.HotkeyListener(self.hotkeyPressed.emit)
             self.hotkeyPressed.connect(self.on_hotkey)
         self.hotkey_ok = self.register_shortcut()
@@ -2796,12 +2859,17 @@ class TNotes(QObject):
 
     # ---- texts, dates and fonts
     def t(self, name: str, /, **args) -> str:
+        if IS_MAC and name + "_mac" in self.strings:       # a Mac's own wording (its login items, Keychain, ...)
+            name += "_mac"
         text = self.strings.get(name) or self.locales.get("en", {}).get(name) or name
         for placeholder, value in args.items():
             if isinstance(value, int) and not isinstance(value, bool):
                 value = self.qlocale.toString(value)          # Arabic digits in Arabic, like the dates
             text = text.replace("{" + placeholder + "}", str(value))
-        return text
+        if IS_MAC:
+            for windows, mac in MAC_WORDS.get(self.lang, []):
+                text = text.replace(windows, mac)
+        return mac_keys(text)
 
     def title_font(self) -> QFont:
         font = self.fonts.ui(self.lang, 11.5)
@@ -3032,7 +3100,7 @@ class TNotes(QObject):
         w.show()
         w.raise_()
         w.activateWindow()
-        if IS_WINDOWS:
+        if IS_WINDOWS or IS_MAC:
             keys.focus_window(int(w.winId()), 0.3)
         if self._first_show:
             self._first_show = False
@@ -3070,7 +3138,11 @@ class TNotes(QObject):
         w = self.window
         if not w.isVisible():
             return False
-        return keys.foreground() == int(w.winId()) if IS_WINDOWS else w.isActiveWindow()
+        if IS_WINDOWS:
+            return keys.foreground() == int(w.winId())
+        if IS_MAC:
+            return keys.foreground() == os.getpid() and w.isActiveWindow()
+        return w.isActiveWindow()
 
     def _tray_clicked(self, reason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
@@ -3132,12 +3204,17 @@ class TNotes(QObject):
         if self.quitting:
             return
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        self._screen_permission_missing = IS_MAC and keys.screen_capture_allowed() is False
+        if self._screen_permission_missing:
+            keys.ask_screen_capture()                # macOS shows its own question, once; the boards work anyway
         self.drawing = draw.DrawWindow(screen, screen.grabWindow(0), self)
         self.drawing.finished.connect(self._drawing_finished)
         self.drawing.open(hint=not self.settings.get("draw_hint_done"))
         self.settings.set("draw_hint_done", True)
-        if IS_WINDOWS:
+        if IS_WINDOWS or IS_MAC:
             keys.focus_window(int(self.drawing.winId()), 0.3)
+        if IS_MAC and self._screen_permission_missing:
+            self.drawing.notify(self.t("mac_screen_permission"), 15000)
 
     def stop_drawing(self) -> None:
         if self.drawing is not None:
@@ -3308,7 +3385,7 @@ class TNotes(QObject):
         return screen.grabWindow(0)
 
     def focus(self, window: QWidget) -> None:
-        if IS_WINDOWS:
+        if IS_WINDOWS or IS_MAC:
             keys.focus_window(int(window.winId()), 0.3)
 
     def open_tnotes(self) -> None:
@@ -3331,16 +3408,23 @@ class TNotes(QObject):
         self.window.codes.refresh_lock()
         return True
 
-    def set_clipboard(self, mime: QMimeData) -> None:
-        """Every copy T-Notes makes: it doesn't go in T-Notes' own lists. A test copy marks it private too, so a
-        real T-Notes running at the same time (and Win+V history) doesn't keep the tests' copies."""
-        if TEST:
+    def set_clipboard(self, mime: QMimeData, private: bool = False) -> None:
+        """Every copy T-Notes makes: it doesn't go in T-Notes' own lists. A secret is marked private, and so is
+        everything a test copy copies, so a real T-Notes running at the same time (and Win+V history) doesn't keep
+        the tests' copies."""
+        private = private or TEST
+        if private:
             mark_private(mime)
         self._ignore_clipboard_until = time.monotonic() + 1.0
         QGuiApplication.clipboard().setMimeData(mime)
+        if private and IS_MAC:
+            try:
+                keys.mark_pasteboard_private()
+            except Exception as error:  # noqa: BLE001
+                log(f"the copy couldn't be marked private: {error}")
 
     def copy_text(self, text: str, secret: bool = False) -> None:
-        self.set_clipboard(clipboard_mime(text, secret))
+        self.set_clipboard(clipboard_mime(text, False), private=secret)
         if secret:
             self._secret_on_clipboard = text
             self._clear_timer.start(SECRET_CLEAR_MS)
@@ -3539,6 +3623,10 @@ class TNotes(QObject):
     def _start_install(self) -> None:
         if self.update_state != "available":
             return
+        if IS_MAC and FROZEN:              # a Mac app can't swap itself: the new .dmg is downloaded by hand
+            QDesktopServices.openUrl(QUrl(str(self._release.get("html_url") or RELEASES_PAGE)))
+            tell(self, self.t("upd_mac_download"))
+            return
         self._set_update_state("installing")
         self.toast(self.t("upd_installing"), 6000)
         threading.Thread(target=self._install_update, args=(dict(self._release),), name="update-install",
@@ -3591,7 +3679,7 @@ class TNotes(QObject):
         except OSError as error:                 # keep running as before
             log(f"restart failed: {error}")
             self.server.listen(SERVER_NAME)
-            if IS_WINDOWS:
+            if IS_WINDOWS or IS_MAC:
                 self.hotkeys = keys.HotkeyListener(self.hotkeyPressed.emit)
                 self.hotkey_ok = self.register_shortcut()
                 self.draw_hotkey_ok = self.register_shortcut("draw_shortcut")

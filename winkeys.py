@@ -185,6 +185,9 @@ def shortcut_to_windows(key: int, ctrl: bool, shift: bool, alt: bool, win: bool)
     return mods, vk
 
 
+shortcut_to_native = shortcut_to_windows        # the name tnotes.py uses on every system (see mackeys.py)
+
+
 class HotkeyListener(threading.Thread):
     """Owns the system-wide shortcuts, by number (T-Notes: 1 opens the window, 2 starts draw mode). RegisterHotKey
     belongs to a thread, so this thread runs its own message loop and calls callback(number) (on this thread) each

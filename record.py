@@ -14,7 +14,7 @@ import threading
 import time
 import traceback
 import zlib
-from ctypes import POINTER, byref, c_void_p, wintypes
+from ctypes import POINTER, byref, c_void_p
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
@@ -23,7 +23,11 @@ from PySide6.QtWidgets import QWidget
 
 import pictures
 
+if sys.platform == "win32":
+    from ctypes import wintypes
+
 IS_WINDOWS = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 VIDEO_FPS = 30                     # the full screen manages about 25: each frame then simply lasts a little longer
 GIF_FPS = 15
 GIF_SECONDS = 5.0
@@ -122,8 +126,11 @@ MF_VERSION = 0x00020070
 
 
 def keep_out_of_recordings(window: QWidget, on: bool) -> bool:
-    """A window that shows on the screen but not in recordings and screenshots (Windows 10 2004 and newer). Only for
-    windows that aren't see-through: Windows refuses it for those."""
+    """A window that shows on the screen but not in recordings and screenshots (Windows 10 2004 and newer; on a Mac
+    NSWindowSharingNone). Only for windows that aren't see-through: Windows refuses it for those."""
+    if IS_MAC and window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
+        import mackeys
+        return mackeys.keep_out_of_recordings(int(window.winId()), on)
     if not IS_WINDOWS or not window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
         return False
     return bool(user32.SetWindowDisplayAffinity(int(window.winId()), WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE))
@@ -131,11 +138,22 @@ def keep_out_of_recordings(window: QWidget, on: bool) -> bool:
 
 def kept_out(window: QWidget) -> bool:
     """Is the window kept out of recordings now (for the tests)?"""
+    if IS_MAC and window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
+        import mackeys
+        return mackeys.kept_out(int(window.winId()))
     if not IS_WINDOWS or not window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
         return False
     affinity = wintypes.DWORD()
     return bool(user32.GetWindowDisplayAffinity(int(window.winId()), byref(affinity))) \
         and affinity.value == WDA_EXCLUDEFROMCAPTURE
+
+
+def on_top_everywhere(window: QWidget, top: bool = False) -> None:
+    """A Mac: one of draw mode's windows over the menu bar and the Dock (top: the bar and the 3, 2, 1, over the
+    drawing), also while another app is in front."""
+    if IS_MAC and window.testAttribute(Qt.WidgetAttribute.WA_WState_Created) and window.isVisible():
+        import mackeys
+        mackeys.over_everything(int(window.winId()), mackeys.DRAW_TOP_LEVEL if top else mackeys.DRAW_LEVEL)
 
 
 def screen_rect(window: QWidget, rect: QRectF) -> tuple[int, int, int, int]:
@@ -396,6 +414,186 @@ class VideoFile:
                 Path(self.path).unlink(missing_ok=True)
 
 
+# ---------------------------------------------------------------- a Mac: the screen (CoreGraphics), the encoder (AVFoundation)
+
+def _mac():
+    """The Mac frameworks (pyobjc), loaded only when a Mac records."""
+    import AVFoundation
+    import CoreMedia
+    import Quartz
+    import objc
+    return AVFoundation, CoreMedia, Quartz, objc
+
+
+def mac_display_scale(display) -> float:
+    """Real pixels per point of a Mac screen (2 on a Retina screen)."""
+    import Quartz
+    mode = Quartz.CGDisplayCopyDisplayMode(display)
+    width = Quartz.CGDisplayModeGetWidth(mode) if mode is not None else 0
+    return Quartz.CGDisplayModeGetPixelWidth(mode) / width if width else 1.0
+
+
+# The Mac pointer (an arrow, its tip at 0, 0, in points): drawn into each frame, as the screen picture has none.
+MAC_POINTER = [(0, 0), (0, 16.5), (4, 12.6), (6.6, 18.7), (9.2, 17.6), (6.7, 11.6), (11.8, 11.6)]
+
+
+class MacScreenGrab:
+    """A Mac: the same as ScreenGrab. rect is in real pixels (screen_rect); macOS takes the picture in points (its
+    screen coordinates) at full sharpness, and it is drawn at the recorded size, with the pointer drawn in.
+    CGWindowListCreateImage leaves out windows that ask not to be captured (the draw bar)."""
+
+    def __init__(self, rect: tuple[int, int, int, int], size: tuple[int, int] | None = None):
+        _, _, Quartz, self.objc = _mac()
+        self.Q = Quartz
+        x, y, width, height = rect
+        self.out_width, self.out_height = size or (width, height)
+        scale = mac_display_scale(Quartz.CGMainDisplayID())
+        self.bounds = Quartz.CGRectMake(x / scale, y / scale, width / scale, height / scale)
+        space = Quartz.CGColorSpaceCreateDeviceRGB()
+        info = Quartz.kCGImageAlphaNoneSkipFirst | Quartz.kCGBitmapByteOrder32Little       # B, G, R, X in memory
+        self.context = Quartz.CGBitmapContextCreate(None, self.out_width, self.out_height, 8, self.out_width * 4,
+                                                    space, info)
+        if self.context is None:
+            raise RecordError("not enough memory for the frames")
+        Quartz.CGContextSetInterpolationQuality(self.context, Quartz.kCGInterpolationHigh)
+        self.view = Quartz.CGBitmapContextGetData(self.context).as_buffer(self.out_width * self.out_height * 4)
+        try:
+            self._address = ctypes.addressof(ctypes.c_char.from_buffer(self.view))
+            self._copy = None
+        except TypeError:                              # not writable here: a copy of each frame instead
+            self._copy = ctypes.create_string_buffer(self.out_width * self.out_height * 4)
+            self._address = ctypes.addressof(self._copy)
+        self.listed = hasattr(Quartz, "CGWindowListCreateImage")
+
+    @property
+    def address(self) -> int:
+        return self._address
+
+    def grab(self) -> None:
+        Q = self.Q
+        with self.objc.autorelease_pool():
+            image = None
+            if self.listed:
+                image = Q.CGWindowListCreateImage(self.bounds, Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID,
+                                                  Q.kCGWindowImageDefault)
+            if image is None:                          # (a macOS without it)
+                image = Q.CGDisplayCreateImageForRect(Q.CGMainDisplayID(), self.bounds)
+            if image is not None:
+                Q.CGContextDrawImage(self.context, Q.CGRectMake(0, 0, self.out_width, self.out_height), image)
+            self._draw_pointer()
+        if self._copy is not None:
+            ctypes.memmove(self._copy, bytes(self.view), len(self._copy))
+
+    def _draw_pointer(self) -> None:
+        Q = self.Q
+        where = Q.CGEventGetLocation(Q.CGEventCreate(None))          # points, top left of the main screen
+        sx = self.out_width / max(1.0, self.bounds.size.width)
+        sy = self.out_height / max(1.0, self.bounds.size.height)
+        x = (where.x - self.bounds.origin.x) * sx
+        top = self.out_height - (where.y - self.bounds.origin.y) * sy             # CoreGraphics counts from below
+        if not (-30 * sx < x < self.out_width and -30 * sy < self.out_height - top < self.out_height):
+            return
+        c = self.context
+        Q.CGContextSaveGState(c)
+        Q.CGContextBeginPath(c)
+        for index, (dx, dy) in enumerate(MAC_POINTER):
+            px, py = x + dx * sx, top - dy * sy
+            (Q.CGContextMoveToPoint if index == 0 else Q.CGContextAddLineToPoint)(c, px, py)
+        Q.CGContextClosePath(c)
+        Q.CGContextSetRGBFillColor(c, 0, 0, 0, 1)
+        Q.CGContextSetRGBStrokeColor(c, 1, 1, 1, 1)
+        Q.CGContextSetLineWidth(c, max(1.0, 1.1 * sx))
+        Q.CGContextDrawPath(c, Q.kCGPathFillStroke)
+        Q.CGContextRestoreGState(c)
+
+    def close(self) -> None:
+        self.context = None
+
+
+class MacVideoFile:
+    """A Mac: an MP4 (H.264) made by Apple's own encoder (AVFoundation's AVAssetWriter, on the graphics chip) from
+    32-bit BGRX frames, as VideoFile does on Windows."""
+
+    def __init__(self, path: str, width: int, height: int, fps: int = VIDEO_FPS):
+        AVF, self.CM, self.Q, self.objc = _mac()
+        import Foundation
+        self.path, self.width, self.height, self.fps = path, width, height, fps
+        self.last = -1
+        Path(path).unlink(missing_ok=True)             # the writer won't overwrite a file
+        writer, error = AVF.AVAssetWriter.assetWriterWithURL_fileType_error_(Foundation.NSURL.fileURLWithPath_(path),
+                                                                              AVF.AVFileTypeMPEG4, None)
+        if writer is None:
+            raise RecordError(f"the video can't be written: {error}")
+        codec = getattr(AVF, "AVVideoCodecTypeH264", None) or AVF.AVVideoCodecH264
+        settings = {AVF.AVVideoCodecKey: codec, AVF.AVVideoWidthKey: width, AVF.AVVideoHeightKey: height,
+                    AVF.AVVideoCompressionPropertiesKey: {
+                        AVF.AVVideoAverageBitRateKey: max(2_000_000, int(width * height * fps * 0.1)),
+                        AVF.AVVideoProfileLevelKey: AVF.AVVideoProfileLevelH264HighAutoLevel,
+                        AVF.AVVideoMaxKeyFrameIntervalKey: fps * 2}}
+        self.input = AVF.AVAssetWriterInput.assetWriterInputWithMediaType_outputSettings_(AVF.AVMediaTypeVideo,
+                                                                                          settings)
+        self.input.setExpectsMediaDataInRealTime_(True)
+        attributes = {self.Q.kCVPixelBufferPixelFormatTypeKey: self.Q.kCVPixelFormatType_32BGRA,
+                      self.Q.kCVPixelBufferWidthKey: width, self.Q.kCVPixelBufferHeightKey: height}
+        self.adaptor = AVF.AVAssetWriterInputPixelBufferAdaptor.\
+            assetWriterInputPixelBufferAdaptorWithAssetWriterInput_sourcePixelBufferAttributes_(self.input, attributes)
+        if not writer.canAddInput_(self.input):
+            raise RecordError("the Mac's video encoder refused the size")
+        writer.addInput_(self.input)
+        if not writer.startWriting():
+            raise RecordError(f"the video can't be written: {writer.error()}")
+        writer.startSessionAtSourceTime_(self.CM.CMTimeMake(0, 600))
+        self.writer = writer
+
+    def add(self, address: int, moment: float) -> None:
+        """One frame (at address, as the grab keeps it), shown from `moment` seconds on."""
+        tick = round(moment * 600)
+        if self.writer is None or tick <= self.last:
+            return
+        Q = self.Q
+        with self.objc.autorelease_pool():
+            wait_until = time.perf_counter() + 1.0
+            while not self.input.isReadyForMoreMediaData():
+                if time.perf_counter() > wait_until:
+                    return                             # the encoder is behind: this frame is left out
+                time.sleep(0.002)
+            status, buffer = Q.CVPixelBufferPoolCreatePixelBuffer(None, self.adaptor.pixelBufferPool(), None)
+            if status != 0 or buffer is None:
+                return
+            Q.CVPixelBufferLockBaseAddress(buffer, 0)
+            try:
+                row, line = Q.CVPixelBufferGetBytesPerRow(buffer), self.width * 4
+                target = Q.CVPixelBufferGetBaseAddress(buffer).as_buffer(row * self.height)
+                if row == line:
+                    target[:] = ctypes.string_at(address, line * self.height)
+                else:
+                    for y in range(self.height):
+                        target[y * row:y * row + line] = ctypes.string_at(address + y * line, line)
+            finally:
+                Q.CVPixelBufferUnlockBaseAddress(buffer, 0)
+            if self.adaptor.appendPixelBuffer_withPresentationTime_(buffer, self.CM.CMTimeMake(tick, 600)):
+                self.last = tick
+
+    def close(self, end: float = 0.0, keep: bool = True) -> None:
+        """Finishes the file (keep=False: throws it away)."""
+        writer, self.writer = self.writer, None
+        if writer is None:
+            return
+        self.input.markAsFinished()
+        if not keep or self.last < 0:
+            writer.cancelWriting()
+            Path(self.path).unlink(missing_ok=True)
+            return
+        if end > 0:
+            writer.endSessionAtSourceTime_(self.CM.CMTimeMake(max(self.last + 1, round(end * 600)), 600))
+        done = threading.Event()
+        writer.finishWritingWithCompletionHandler_(done.set)
+        done.wait(60)
+        if writer.status() != 2:                       # AVAssetWriterStatusCompleted
+            Path(self.path).unlink(missing_ok=True)
+            raise RecordError(f"the video couldn't be finished: {writer.error()}")
+
+
 def gif_palette(sample):
     """The 256 colours of a GIF, from a picture of frames all through it. The colours that cover much of it (a white
     board, a window's background) are kept exactly as they are; median cut finds the rest. Pillow gives each pixel
@@ -570,14 +768,15 @@ class Recorder(QObject):
             def grab() -> None:
                 ctypes.memmove(frame, self._source(width, height), width * height * 4)
         else:
-            if not IS_WINDOWS:
-                raise RecordError("recording works on Windows only")
-            screen = ScreenGrab(rect, (width, height))
+            if not (IS_WINDOWS or IS_MAC):
+                raise RecordError("recording works on Windows and macOS only")
+            screen = (ScreenGrab if IS_WINDOWS else MacScreenGrab)(rect, (width, height))
             address, grab = screen.address, screen.grab
         try:
-            if kind == "video" and not IS_WINDOWS:
-                raise RecordError("recording works on Windows only")
-            file = VideoFile(path, width, height) if kind == "video" else GifFile(path, width, height)
+            if kind == "video" and not (IS_WINDOWS or IS_MAC):
+                raise RecordError("recording works on Windows and macOS only")
+            video = VideoFile if IS_WINDOWS else MacVideoFile
+            file = video(path, width, height) if kind == "video" else GifFile(path, width, height)
             keep = False
             try:
                 self.phase = "ready"

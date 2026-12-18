@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import functools
 import math
+import sys
 import time
 from pathlib import Path
 
@@ -42,8 +43,11 @@ from PySide6.QtGui import (QActionGroup, QColor, QCursor, QFont, QFontDatabase, 
                            QRadialGradient, QRegion)
 from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QToolTip, QWidget
 
+import icons
 import pictures
 import record
+
+IS_WINDOWS, IS_MAC = sys.platform == "win32", sys.platform == "darwin"
 
 COLOURS = {"red": "#ff3b30", "yellow": "#ffcc00", "green": "#34c759", "blue": "#0a84ff", "white": "#ffffff",
            "black": "#16171c"}                                    # keys 1 to 6
@@ -77,6 +81,22 @@ VK_ADD, VK_SUBTRACT, VK_OEM_PLUS, VK_OEM_MINUS = 0x6B, 0x6D, 0xBB, 0xBD
 # ---------------------------------------------------------------- icons and cursors
 
 @functools.lru_cache(maxsize=None)
+def ui_font() -> QFont:
+    return QFont("Segoe UI") if IS_WINDOWS else QFont()
+
+
+def key_text(key: str) -> str:
+    """A key in a tip: Ctrl+Z on Windows, ⌘Z on a Mac."""
+    return key.replace("Ctrl+", "⌘") if IS_MAC else key
+
+
+def on_top_everywhere(window: QWidget, top: bool = False) -> None:
+    """A Mac: draw mode's windows go over the menu bar and the Dock, and stay when another app is in front (mouse
+    mode). Qt sets a window's level when it shows it, so this runs just after (from showEvent)."""
+    if IS_MAC:
+        QTimer.singleShot(0, lambda: record.on_top_everywhere(window, top))
+
+
 def glyph_family() -> str:
     families = set(QFontDatabase.families())
     return next((f for f in GLYPH_FAMILIES if f in families), "")
@@ -124,7 +144,7 @@ def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
         p.setPen(QPen(QColor(colour), 1.3 * s))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(box, 2.5 * s, 2.5 * s)
-        font = QFont("Segoe UI")
+        font = ui_font()
         font.setPixelSize(max(6, round(7.6 * s)))
         font.setWeight(QFont.Weight.Bold)
         p.setFont(font)
@@ -142,7 +162,11 @@ def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
             p.translate(px / 2, px / 2)
             p.rotate(-45)
             p.translate(-px / 2, -px / 2)
-        p.drawText(QRectF(0, 0, px, px), Qt.AlignmentFlag.AlignCenter, GLYPHS[name])
+        if glyph_family():
+            p.drawText(QRectF(0, 0, px, px), Qt.AlignmentFlag.AlignCenter, GLYPHS[name])
+        else:                                     # no Windows icon font (a Mac): the same icons, as drawings
+            inset = px * (0.1 if name == "arrow" else 0.04)
+            icons.paint(p, GLYPHS[name], QRectF(inset, inset, px - 2 * inset, px - 2 * inset), colour)
     p.end()
     return pixmap
 
@@ -392,7 +416,7 @@ def pictures_from(mime) -> list[QImage]:
 def key_letter(event) -> str:
     """The letter or digit of a key, also with a Uyghur or Arabic keyboard layout: Windows' own key code is the
     Latin letter of that key there."""
-    vk = event.nativeVirtualKey()
+    vk = event.nativeVirtualKey() if IS_WINDOWS else 0          # a Mac's key codes are different
     if 0x41 <= vk <= 0x5A or 0x30 <= vk <= 0x39:
         return chr(vk)
     if 0x61 <= vk <= 0x69:                        # the number pad
@@ -426,6 +450,7 @@ class Toolbar(QFrame):
         self.moved = False
         self._grab: QPointF | None = None
         self.setWindowTitle("T-Notes - draw bar")
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)         # also in mouse mode, when it isn't active
         self.setObjectName("drawBar")
@@ -489,8 +514,8 @@ class Toolbar(QFrame):
         self.record.clicked.connect(lambda: canvas.toggle_recording("video"))
         self.gif = self._button("gif", row=row)
         self.gif.clicked.connect(lambda: canvas.toggle_recording("gif"))
-        font = QFont("Segoe UI")
-        font.setPointSizeF(9.5)
+        font = ui_font()
+        font.setPointSizeF(12.5 if IS_MAC else 9.5)       # a Mac's points are smaller
         font.setWeight(QFont.Weight.DemiBold)
         for button in (self.record, self.gif):
             button.setFont(font)
@@ -498,6 +523,10 @@ class Toolbar(QFrame):
         self._line(row)
         self.close_button = self._button("close", row=row)
         self.close_button.clicked.connect(canvas.finish)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        on_top_everywhere(self, top=True)
 
     def _button(self, name: str, checkable: bool = False, row: QHBoxLayout | None = None) -> QToolButton:
         button = QToolButton(self)
@@ -545,7 +574,7 @@ class Toolbar(QFrame):
                 (self.paste, "draw_paste", "Ctrl+V"), (self.copy, "draw_copy", "Ctrl+C"),
                 (self.close_button, "draw_close", "Esc")]
         for button, name, key in tips:
-            button.setToolTip(f"{t(name)}  ({key})")
+            button.setToolTip(f"{t(name)}  ({key_text(key)})")
         self.save.setToolTip(self.canvas.save_tip())
         self.mouse.setToolTip(t("draw_mouse"))
         home_key = self.canvas.host.shortcut_text("shortcut")
@@ -662,7 +691,7 @@ class CropBar(QFrame):
         self.copy = self._button("copy", t("copy"), canvas.copy, row)
         self.save = self._button("save", t("save"), canvas.save, row)
         self.clear = self._button("close", "", lambda: canvas.set_crop(None), row)
-        self.copy.setToolTip(f"{t('draw_copy')}  (Ctrl+C)")
+        self.copy.setToolTip(f"{t('draw_copy')}  ({key_text('Ctrl+C')})")
         self.save.setToolTip(canvas.save_tip())
         canvas.type_menu_on(self.save)
         self.clear.setToolTip(f"{t('draw_crop_clear')}  (Esc)")
@@ -719,6 +748,7 @@ class InkWindow(QWidget):
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.canvas = canvas
         self.setWindowTitle("T-Notes - drawing")
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -731,6 +761,10 @@ class InkWindow(QWidget):
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self.toast.hide)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        on_top_everywhere(self)
 
     def refresh(self) -> None:
         self.layer = None
@@ -771,11 +805,16 @@ class Countdown(QWidget):
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setWindowTitle("T-Notes - countdown")
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFixedSize(self.SIZE, self.SIZE)
         self.number = 0
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        on_top_everywhere(self, top=True)
 
     def show_number(self, number: int, centre: QPoint) -> None:
         self.number = number
@@ -791,7 +830,7 @@ class Countdown(QWidget):
         p.setPen(QPen(QColor(REC_RED), 3))
         p.setBrush(QColor(27, 28, 34, 220))
         p.drawEllipse(QRectF(3, 3, self.SIZE - 6, self.SIZE - 6))
-        font = QFont("Segoe UI")
+        font = ui_font()
         font.setPixelSize(64)
         font.setWeight(QFont.Weight.DemiBold)
         p.setFont(font)
@@ -811,6 +850,7 @@ class DrawWindow(QWidget):
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.host = host
         self.setWindowTitle("T-Notes - draw")
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setMouseTracking(True)
@@ -1156,7 +1196,7 @@ class DrawWindow(QWidget):
                                        QPointF(centre.x(), r.bottom()), QPointF(r.left(), centre.y())]:
                 p.drawRect(QRectF(point.x() - HANDLE + 1, point.y() - HANDLE + 1, 2 * HANDLE - 2, 2 * HANDLE - 2))
             text = f"{round(r.width() * self.shot_ratio)} × {round(r.height() * self.shot_ratio)}"
-            font = QFont("Segoe UI")
+            font = ui_font()
             font.setPixelSize(12)
             metrics = QFontMetricsF(font)
             label = QRectF(0, 0, metrics.horizontalAdvance(text) + 14, metrics.height() + 6)
@@ -1196,6 +1236,7 @@ class DrawWindow(QWidget):
         self.layer = None
         self.bar.place()
         self.update_cursor()
+        on_top_everywhere(self)
 
     # ---- messages
     def show_toast(self, text: str, ms: int = 2600) -> None:
@@ -1685,7 +1726,7 @@ class DrawWindow(QWidget):
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
         alt = bool(mods & Qt.KeyboardModifier.AltModifier)
         letter = key_letter(event)
-        vk = event.nativeVirtualKey()
+        vk = event.nativeVirtualKey() if IS_WINDOWS else 0
         if key == Qt.Key.Key_Escape:
             self.escape()
         elif ctrl and letter == "Z":
@@ -1764,7 +1805,7 @@ class DrawWindow(QWidget):
         t = self.host.t
         kind = self.host.settings.get("picture_type")
         kind = kind if kind in pictures.TYPES else "png"
-        return f"{t('draw_save')}: {t('picture_' + kind + '_short')}  (Ctrl+S)\n{t('draw_save_type')}"
+        return f"{t('draw_save')}: {t('picture_' + kind + '_short')}  ({key_text('Ctrl+S')})\n{t('draw_save_type')}"
 
     def type_menu_on(self, button: QToolButton) -> None:
         button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

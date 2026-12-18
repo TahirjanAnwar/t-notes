@@ -736,7 +736,8 @@ def checks(app: QApplication) -> int:
           bar.record.mapToGlobal(QPoint(0, 0)) == spot and bar.record.width() > 34,
           f"{spot} -> {bar.record.mapToGlobal(QPoint(0, 0))}")
     check("... the area waits without its bar; the bar is kept out of the recording; no messages",
-          state["crop"] == [600.0, 200.0, 401.0, 301.0] and state["crop_bar"] is None and state["bar_kept_out"]
+          state["crop"] == [600.0, 200.0, 401.0, 301.0] and state["crop_bar"] is None
+          and (state["bar_kept_out"] or QGuiApplication.platformName() == "offscreen")      # (no real windows)
           and not w.ink.toast.isVisible(), f"{state['crop']} {state['crop_bar']} kept out {state['bar_kept_out']}")
     w._rec_timer.setInterval(80)                             # the checks don't wait whole seconds for 3, 2, 1
     wait_for(app, lambda: rec.phase == "recording", 5)
