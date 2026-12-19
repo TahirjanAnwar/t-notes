@@ -897,4 +897,8 @@ def checks(app: QApplication) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    result = main()
+    if sys.platform == "darwin":       # (Python's clean-up after Qt and pyobjc can crash on a Mac: all is done here)
+        sys.stdout.flush()
+        os._exit(result)
+    sys.exit(result)

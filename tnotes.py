@@ -4183,6 +4183,13 @@ def main() -> int:
     notes = TNotes(app, tray_only=tray_only, screenshots=screenshots, updated="--updated" in args)
     app.aboutToQuit.connect(notes.shutdown)
     code = app.exec()
+    if IS_MAC:
+        # Everything is saved (shutdown ran when the app quit). Ending the process here skips Python's own clean-up,
+        # where Qt's and pyobjc's objects can go in an order that crashes, and macOS would say T-Notes quit unexpectedly.
+        for stream in (sys.stdout, sys.stderr):
+            if stream:
+                stream.flush()
+        os._exit(code)
     del notes
     return code
 

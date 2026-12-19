@@ -684,7 +684,8 @@ class GifFile:
                 timed[-1] = (timed[-1][0], data)
             else:
                 timed.append((stamp, data))
-        last = max(round(max(end, frames[-1][0] + 1 / GIF_FPS) * 100) * 10, timed[-1][0] + 20)
+        last = round(min(GIF_SECONDS, max(end, frames[-1][0] + 1 / GIF_FPS)) * 100) * 10    # at most 5 seconds
+        last = max(last, timed[-1][0] + 20)
         stamps = [stamp for stamp, _ in timed] + [last]
         durations = [stamps[i + 1] - stamps[i] for i in range(len(timed))]     # so the total stays exact
         size = (self.width, self.height)

@@ -183,4 +183,5 @@ else:
 
 print()
 print("ALL PASSED" if not failures else f"{len(failures)} FAILED: {', '.join(failures)}")
-sys.exit(1 if failures else 0)
+sys.stdout.flush()
+os._exit(1 if failures else 0)          # (Python's clean-up after Qt and pyobjc can crash on a Mac: all is done here)
