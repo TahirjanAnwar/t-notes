@@ -677,17 +677,24 @@ class GifFile:
         if not keep or not frames:
             return
         from PIL import Image
+        timed: list[tuple[int, bytes]] = []            # GIFs count in 10 ms steps: (time in ms, picture)
+        for moment, data in frames:
+            stamp = round(moment * 100) * 10
+            if timed and stamp - timed[-1][0] < 20:    # two pictures at about the same moment: the newer one
+                timed[-1] = (timed[-1][0], data)
+            else:
+                timed.append((stamp, data))
+        last = max(round(max(end, frames[-1][0] + 1 / GIF_FPS) * 100) * 10, timed[-1][0] + 20)
+        stamps = [stamp for stamp, _ in timed] + [last]
+        durations = [stamps[i + 1] - stamps[i] for i in range(len(timed))]     # so the total stays exact
         size = (self.width, self.height)
-        images = [Image.frombuffer("RGB", size, zlib.decompress(data), "raw", "BGRX", 0, 1) for _, data in frames]
+        images = [Image.frombuffer("RGB", size, zlib.decompress(data), "raw", "BGRX", 0, 1) for _, data in timed]
         picks = sorted({round(i * (len(images) - 1) / 5) for i in range(6)})
         sample = Image.new("RGB", (self.width, self.height * len(picks)))
         for row, index in enumerate(picks):
             sample.paste(images[index], (0, self.height * row))
         palette = gif_palette(sample)
         mapped = [image.quantize(palette=palette, dither=Image.Dither.NONE) for image in images]
-        moments = [moment for moment, _ in frames] + [max(end, frames[-1][0] + 1 / GIF_FPS)]
-        stamps = [round(moment * 100) * 10 for moment in moments]      # GIFs count in 10 ms steps: rounding the
-        durations = [max(20, stamps[i + 1] - stamps[i]) for i in range(len(frames))]   # times keeps the total right
         try:
             mapped[0].save(self.path, format="GIF", save_all=True, append_images=mapped[1:], duration=durations,
                            loop=0)
@@ -852,7 +859,7 @@ class Recorder(QObject):
             if now < due:
                 self._stop.wait(min(due - now, 0.05))
                 continue
-            due = max(due + interval, now)
+            due = due + interval if due + interval > now else now + interval   # late: the next a full step on
             held = now < self._hold_until
             if not held or not fresh:
                 grab()

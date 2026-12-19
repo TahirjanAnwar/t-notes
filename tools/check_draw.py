@@ -720,6 +720,7 @@ def checks(app: QApplication) -> int:
     drag(w, line((600, 200), (1001, 501)))                   # an area of 401 x 301: a video makes it even
     host.seen = w.render(w.pages["screen"], 1.0).copy(600, 200, 401, 301)    # what that part of the screen shows
     spot = bar.record.mapToGlobal(QPoint(0, 0))
+    w._rec_timer.setInterval(5000)                           # (a slow machine: the 3 stays while it is checked)
     bar.record.click()
     settle(app)
     state = w.state()
