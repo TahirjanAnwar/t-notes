@@ -695,8 +695,11 @@ MAC_WORDS = {"en": [("Recycle Bin", "Trash")],
 
 
 def shortcut_label(text: str) -> str:
-    return QKeySequence.fromString(text or "", QKeySequence.SequenceFormat.PortableText).toString(
+    label = QKeySequence.fromString(text or "", QKeySequence.SequenceFormat.PortableText).toString(
         QKeySequence.SequenceFormat.NativeText)
+    # A Mac writes it as ⌥⌘N: symbols without a direction, which Uyghur and Arabic text would turn round (N⌘⌥).
+    # Invisible left-to-right marks keep their order.
+    return f"\u200e{label}\u200e" if IS_MAC and label else label
 
 
 # ---------------------------------------------------------------- the clipboard
