@@ -791,6 +791,14 @@ QToolButton#foundChip { color: #66c2ff; border: 1px solid #0d3a5c; border-radius
 QToolButton#foundChip:hover { background: #0d3a5c; color: #ffffff; }
 QWidget#row { background: transparent; border: none; border-bottom: 1px solid #2b2c34; }
 QWidget#row:hover { background: #272932; }
+QWidget#row[age="1"] { border-left: 4px solid #1d4ed8; }
+QWidget#row[age="2"] { border-left: 4px solid #e0b000; }
+QWidget#row[age="3"] { border-left: 4px solid #f07a1a; }
+QWidget#row[age="4"] { border-left: 4px solid #e02424; }
+QLabel[age="1"], QLabel#tag[age="1"] { color: #7ea6ff; }
+QLabel[age="2"], QLabel#tag[age="2"] { color: #ffd84d; }
+QLabel[age="3"], QLabel#tag[age="3"] { color: #ffa24d; }
+QLabel[age="4"], QLabel#tag[age="4"] { color: #ff6b6b; }
 QScrollArea, QWidget#rowBox { background: transparent; border: none; }
 QLineEdit, QPlainTextEdit, QTextEdit, QKeySequenceEdit { background: #141519; color: #f4f4f7; border: 1px solid #30313a;
     border-radius: 8px; padding: 5px 8px; selection-background-color: #0099ff; selection-color: #ffffff; }
@@ -1380,6 +1388,18 @@ class Card(QFrame):
         self.refresh()
 
 
+def leftover_age(task) -> int:
+    """How long an unfinished task has been carried over, as a colour step: 1 day dark blue, 2 days yellow,
+    3 days orange, 4 days or more red. 0 when it is done or was never carried over."""
+    if task["done"] or not task["moved_from"]:
+        return 0
+    try:
+        days = (dt.date.fromisoformat(task["day"]) - dt.date.fromisoformat(task["moved_from"])).days
+    except ValueError:
+        return 0
+    return max(0, min(days, 4))
+
+
 class TaskRow(Row):
     def __init__(self, card: "TodayCard", task, show_day: bool):
         super().__init__()
@@ -1408,10 +1428,16 @@ class TaskRow(Row):
         elif task["moved_from"]:
             first = qdate(dt.date.fromisoformat(task["moved_from"]))
             tag = t("moved_from", day=self.owner.qlocale.toString(first, t("short_date_format")))
+        age = leftover_age(task)
+        if age:
+            restyle(self, age=str(age))
+            restyle(self.label, age=str(age))
         if tag:
             label = plain_label("tag")
             label.setText(tag)
             label.setFont(self.owner.fonts.ui(self.owner.lang, 8.5))
+            if age:
+                restyle(label, age=str(age))
             layout.addWidget(label)
         self.remove = icon_button(G["delete"], t("delete"))
         self.remove.clicked.connect(lambda: card.delete(task["id"]))
