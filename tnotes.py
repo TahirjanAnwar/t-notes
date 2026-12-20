@@ -168,10 +168,12 @@ class Settings:
     def __init__(self, path: Path):
         self.path = path
         self.data = dict(DEFAULTS)
+        self.saved: set = set()          # the settings settings.json already had (a first start has none)
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 self.data.update(loaded)
+                self.saved = set(loaded)
         except (OSError, ValueError):
             pass
         self._timer = QTimer()
@@ -195,6 +197,16 @@ class Settings:
             os.replace(tmp, self.path)
         except OSError as error:
             log(f"settings not saved: {error}")
+
+
+def system_language(available) -> str:
+    """The language the computer shows itself in (Windows' display language), when ET-Notes has it: Uyghur, Arabic,
+    Turkish, Dutch or English. Any other language gets English."""
+    for name in QLocale.system().uiLanguages():          # e.g. ["ug-CN", "en-US"], the first is the one in use
+        code = name.replace("_", "-").split("-")[0].lower()
+        if code in available:
+            return code
+    return "en"
 
 
 # ---------------------------------------------------------------- start with Windows (or at a Mac's login)
@@ -2780,6 +2792,8 @@ class TNotes(QObject):
         self.store = st.Store(DB_PATH)
         self.vault = vt.Vault(self.store)
         self.locales = load_locales()
+        if "language" not in self.settings.saved:        # a first start: speak the computer's own language
+            self.settings.set("language", system_language(self.locales))
         wanted = self.settings.get("language")
         self.lang = wanted if wanted in self.locales else "en"
         self.strings: dict = {}
@@ -2806,6 +2820,8 @@ class TNotes(QObject):
         self._day = dt.date.today()
         self.update_state: str | None = None    # None, "available" (on GitHub), "installing" or "restart" (on disk)
         self._update_busy = False               # a check runs in the background
+        self._update_auto = False               # the check at the start: a new version installs without asking
+        self._install_auto = False              # the install running now started by itself (no dialogs if it fails)
         self._update_asked = False              # someone asked to check: say what was found, also "nothing new"
         self._update_news: list[str] = []       # what the install question lists: the version and what is new
         self._release: dict = {}                # the release on GitHub the built exe updates to
@@ -2873,7 +2889,7 @@ class TNotes(QObject):
         self.tray.messageClicked.connect(self._tray_message_clicked)
         threading.Thread(target=self._remember_version, name="version", daemon=True).start()
         if not TEST:
-            after(self, 5000, lambda: self.check_updates(quiet=True))
+            after(self, 5000, lambda: self.check_updates(quiet=True, auto=True))   # at the start: install it at once
             self._update_timer = QTimer(self)        # ET-Notes stays in the tray for weeks: it looks again now and then
             self._update_timer.setInterval(UPDATE_CHECK_HOURS * 3600 * 1000)
             self._update_timer.timeout.connect(lambda: self.check_updates(quiet=True))
@@ -3574,13 +3590,15 @@ class TNotes(QObject):
         self.update_state = state
         self.window.set_update_state(state)
 
-    def check_updates(self, quiet: bool = False) -> None:
-        """Looks for a new version in a background thread. quiet: only a tray message when there is one."""
+    def check_updates(self, quiet: bool = False, auto: bool = False) -> None:
+        """Looks for a new version in a background thread. quiet: only a tray message when there is one.
+        auto (the check at every start): a new version is installed at once, without asking."""
         if not quiet:
             self._update_asked = True
             self.toast(self.t("upd_checking"))
         if self._update_busy or self.update_state == "installing":
             return
+        self._update_auto = auto
         self._update_busy = True
         threading.Thread(target=self._check_updates, name="update-check", daemon=True).start()
 
@@ -3620,6 +3638,7 @@ class TNotes(QObject):
     def _update_checked(self, found: str, *info) -> None:
         self._update_busy = False
         asked, self._update_asked = self._update_asked, False
+        auto, self._update_auto = self._update_auto, False
         if self.update_state == "installing":               # an install started meanwhile: it has the last word
             return
         if found == "new":
@@ -3628,7 +3647,10 @@ class TNotes(QObject):
             self._update_news = ([self.t("version", version=version)] if version else []) + news
             self._release = release
             self._set_update_state("available")
-            if asked:
+            if auto and not asked and not (IS_MAC and FROZEN):   # a Mac app is downloaded by hand: it only tells
+                log(f"update found at the start: installing {version or 'the new commits'} by itself")
+                self._start_install(auto=True)
+            elif asked:
                 self._ask_install()
             elif first:
                 self.tray.showMessage(APP_NAME, self.t("upd_notify"), self.icon, 10000)
@@ -3663,9 +3685,10 @@ class TNotes(QObject):
         if ask(self, self.t("upd_restart_needed"), self.t("upd_restart"), no=self.t("upd_later")):
             self.restart()
 
-    def _start_install(self) -> None:
+    def _start_install(self, auto: bool = False) -> None:
         if self.update_state != "available":
             return
+        self._install_auto = auto
         if IS_MAC and FROZEN:              # a Mac app can't swap itself: the new .dmg is downloaded by hand
             QDesktopServices.openUrl(QUrl(str(self._release.get("html_url") or RELEASES_PAGE)))
             tell(self, self.t("upd_mac_download"))
@@ -3701,6 +3724,10 @@ class TNotes(QObject):
 
     def _install_failed(self, name: str, error: str) -> None:
         self._set_update_state("available")
+        if self._install_auto:        # it started by itself: no window or dialog, the blue button and a tray message
+            self._install_auto = False
+            self.tray.showMessage(APP_NAME, self.t("upd_notify"), self.icon, 10000)
+            return
         self.show_window()
         if name == "upd_download_page" and not TEST:       # the exe: the new one can still be downloaded by hand
             QDesktopServices.openUrl(QUrl(str(self._release.get("html_url") or RELEASES_PAGE)))
