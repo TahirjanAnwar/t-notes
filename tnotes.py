@@ -1,6 +1,6 @@
-"""T-Notes - your day plan, notes, screenshots, clipboard and codes in one small window.
+"""ET-Notes - your day plan, notes, screenshots, clipboard and codes in one small window.
 
-Press Ctrl+Alt+N in any program and T-Notes opens, with these panels:
+Press Ctrl+Alt+N in any program and ET-Notes opens, with these panels:
   Today       the plan for the day as a checklist; what isn't done moves to the next day by itself
   Notes       quick notes that save themselves; Ctrl + the mouse wheel makes the text bigger or smaller (as Notepad)
   Quick view  draw mode's pictures, videos and GIFs, and pictures copied anywhere (Win+Shift+S), each with a little
@@ -13,12 +13,12 @@ become tabs) or out of the window (a window of its own); close it, and open it a
 can be saved as a workspace with a name, to switch between layouts.
 Ctrl+Alt+D (or the pen button) is draw mode: drawing on the screen or on a board, to show something; its area tool
 copies or saves just one part, its mouse button gives the normal mouse back while the drawing and the bar stay, its
-house button opens T-Notes, and its record and GIF buttons record a video, or a GIF of up to 5 seconds, of the
+house button opens ET-Notes, and its record and GIF buttons record a video, or a GIF of up to 5 seconds, of the
 screen or the area (draw.py, record.py). Pictures are saved as PNG, JPG or whichever is smaller (pictures.py).
 
 It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
-T-Notes.exe launcher and puts it on the desktop and in the Start menu. The T-Notes.exe for downloads is different:
+T-Notes.exe launcher and puts it on the desktop and in the Start menu. The ET-Notes.exe for downloads is different:
 tnotes.spec (tools\\build_exe.cmd) packs everything into that one file, so it runs without Python.
 Test helpers: --screenshot DIR (pictures of the window in every language with sample data; needs T_NOTES_HOME),
 T_NOTES_HOME=DIR (data, settings and log in another folder), T_NOTES_TEST=1 (test commands over the local socket).
@@ -44,21 +44,24 @@ import traceback
 import unicodedata
 from pathlib import Path
 
-APP_NAME = "T-Notes"
+APP_NAME = "ET-Notes"
+OLD_NAME = "T-Notes"              # the name until 1.6.0: the data folder and the start-with-Windows entry keep it
+STARTER = "T-Notes.exe"           # a copy from GitHub: the small starter setup.cmd builds (setup.cmd, launcher/)
 APP_ID = "TProduction.TNotes"
 VERSION = "1.7.0"
 IS_WINDOWS = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
-FROZEN = bool(getattr(sys, "frozen", False))          # the built T-Notes.exe / T-Notes.app (tnotes.spec)
+FROZEN = bool(getattr(sys, "frozen", False))          # the built ET-Notes.exe / ET-Notes.app (tnotes.spec)
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 RESOURCES = Path(getattr(sys, "_MEIPASS", APP_DIR))   # the texts and the icon: inside the built app when frozen
 
 
 def default_home() -> Path:
-    """%APPDATA%\\T-Notes on Windows, ~/Library/Application Support/T-Notes on a Mac."""
+    """%APPDATA%\\T-Notes on Windows, ~/Library/Application Support/T-Notes on a Mac: the folder keeps the old name,
+    so the notes, codes and settings of T-Notes are simply there after the update to ET-Notes."""
     if IS_MAC:
-        return Path.home() / "Library" / "Application Support" / APP_NAME
-    return Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME
+        return Path.home() / "Library" / "Application Support" / OLD_NAME
+    return Path(os.environ.get("APPDATA") or Path.home()) / OLD_NAME
 
 
 HOME = Path(os.environ["T_NOTES_HOME"]).resolve() if os.environ.get("T_NOTES_HOME") else default_home()
@@ -128,7 +131,7 @@ G["draw"] = ""           # a pen drawing a line: draw mode
 G["quick"] = "\ueb9f"          # Photo2: Quick view
 G["folder"] = "\ued25"         # OpenFolderHorizontal: show it in its folder
 G["popout"] = "\ue8a7"         # OpenInNewWindow: a panel in a window of its own
-G["popin"] = "\ue944"          # ... and back into T-Notes' window
+G["popin"] = "\ue944"          # ... and back into ET-Notes' window
 G["panels"] = "\uf0e2"         # GridView: the panels and workspaces
 LTR, RTL = Qt.LayoutDirection.LeftToRight, Qt.LayoutDirection.RightToLeft
 
@@ -202,8 +205,8 @@ LAUNCH_AGENT = Path.home() / "Library" / "LaunchAgents" / "com.tproduction.tnote
 
 def launch_command(*extra: str) -> list[str]:
     if FROZEN:
-        return [sys.executable, *extra]           # T-Notes.exe wherever it was put, or T-Notes.app/Contents/MacOS
-    exe = APP_DIR / "T-Notes.exe"
+        return [sys.executable, *extra]           # ET-Notes.exe wherever it was put, or ET-Notes.app/Contents/MacOS
+    exe = APP_DIR / STARTER
     if IS_WINDOWS and exe.exists():
         return [str(exe), *extra]
     python = Path(sys.executable).with_name("pythonw.exe") if IS_WINDOWS else Path(sys.executable)
@@ -211,14 +214,14 @@ def launch_command(*extra: str) -> list[str]:
 
 
 def launch_agent() -> bytes:
-    """The LaunchAgent that makes macOS start T-Notes (in the menu bar) when the user logs in."""
+    """The LaunchAgent that makes macOS start ET-Notes (in the menu bar) when the user logs in."""
     import plistlib
     return plistlib.dumps({"Label": "com.tproduction.tnotes", "ProgramArguments": launch_command("--tray"),
                            "RunAtLoad": True})
 
 
 def autostart_value() -> str:
-    """The command run at sign-in (Windows) or login (Mac), or "" when T-Notes doesn't start by itself."""
+    """The command run at sign-in (Windows) or login (Mac), or "" when ET-Notes doesn't start by itself."""
     if IS_MAC:
         try:
             import plistlib
@@ -228,7 +231,7 @@ def autostart_value() -> str:
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            return str(winreg.QueryValueEx(key, APP_NAME)[0])
+            return str(winreg.QueryValueEx(key, OLD_NAME)[0])        # (the entry keeps the old name)
     except OSError:
         return ""
 
@@ -248,10 +251,10 @@ def set_autostart(on: bool) -> None:
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if on:
-            winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, subprocess.list2cmdline(launch_command("--tray")))
+            winreg.SetValueEx(key, OLD_NAME, 0, winreg.REG_SZ, subprocess.list2cmdline(launch_command("--tray")))
         else:
             try:
-                winreg.DeleteValue(key, APP_NAME)
+                winreg.DeleteValue(key, OLD_NAME)
             except FileNotFoundError:
                 pass
 
@@ -262,8 +265,9 @@ REPO = "TahirjanAnwar/t-notes"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 UPDATE_CHECK_HOURS = 6
-EXE_ASSET = "T-Notes.exe"                                  # what the built exe downloads from a release
-MAC_ASSET = "T-Notes-mac-AppleSilicon.dmg" if platform.machine() == "arm64" else "T-Notes-mac-Intel.dmg"
+EXE_ASSET = "ET-Notes.exe"                                 # what the built exe downloads from a release
+OLD_EXE_ASSET = "T-Notes.exe"     # the same file: T-Notes 1.1.0 to 1.6.0 look for this name (releases carry both)
+MAC_ASSET = "ET-Notes-mac-AppleSilicon.dmg" if platform.machine() == "arm64" else "ET-Notes-mac-Intel.dmg"
 GIT_COPY = not FROZEN and (APP_DIR / ".git").exists()     # a copy from GitHub updates with git pull
 LAUNCHER_SOURCES = {"launcher/TNotesLauncher.cs", "assets/t-notes.ico"}
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / r"Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -311,7 +315,7 @@ def latest_release() -> dict:
     import urllib.request
     url = (TEST and os.environ.get("T_NOTES_UPDATE_URL")) or RELEASES_API
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
-                                                   "User-Agent": f"T-Notes/{VERSION}"})
+                                                   "User-Agent": f"ET-Notes/{VERSION}"})
     with urllib.request.urlopen(request, timeout=20) as response:
         release = json.loads(response.read().decode("utf-8"))
     if not isinstance(release, dict):
@@ -335,9 +339,13 @@ def release_news(body: str) -> list[str]:
 
 
 def release_asset(release: dict) -> dict:
-    """The T-Notes.exe of a release (a Mac: its .dmg), or {} when the release doesn't have one (yet)."""
-    wanted = MAC_ASSET if IS_MAC else EXE_ASSET
-    return next((a for a in release.get("assets") or [] if isinstance(a, dict) and a.get("name") == wanted), {})
+    """The ET-Notes.exe of a release (a Mac: its .dmg), or {} when the release doesn't have one (yet)."""
+    assets = [a for a in release.get("assets") or [] if isinstance(a, dict)]
+    for wanted in ([MAC_ASSET] if IS_MAC else [EXE_ASSET, OLD_EXE_ASSET]):
+        found = next((a for a in assets if a.get("name") == wanted), None)
+        if found:
+            return found
+    return {}
 
 
 def new_exe_path() -> Path:
@@ -346,15 +354,15 @@ def new_exe_path() -> Path:
 
 
 def download_exe_update(asset: dict) -> str:
-    """Downloads the new T-Notes.exe next to this one (as T-Notes.new.exe) and checks its size and checksum.
+    """Downloads the new ET-Notes.exe next to this one (as ET-Notes.new.exe) and checks its size and checksum.
     Returns an error text, or "" when it is ready to be swapped in."""
     import urllib.request
     new = new_exe_path()
     try:
         url = str(asset.get("browser_download_url") or "")
         if not (url.startswith("https://") or (TEST and url.startswith("http://127.0.0.1:"))):
-            raise OSError("the release has no T-Notes.exe to download")
-        request = urllib.request.Request(url, headers={"User-Agent": f"T-Notes/{VERSION}"})
+            raise OSError("the release has no ET-Notes.exe to download")
+        request = urllib.request.Request(url, headers={"User-Agent": f"ET-Notes/{VERSION}"})
         digest = hashlib.sha256()
         with urllib.request.urlopen(request, timeout=60) as response, new.open("wb") as out:
             while chunk := response.read(1 << 20):
@@ -376,8 +384,8 @@ def download_exe_update(asset: dict) -> str:
 
 
 def swap_in_new_exe() -> str:
-    """Puts the downloaded T-Notes.new.exe in place of the running exe. A running exe can't be overwritten, but it
-    can be renamed: it becomes T-Notes.old-<time>.exe, which the next start deletes. Returns an error text or ""."""
+    """Puts the downloaded ET-Notes.new.exe in place of the running exe. A running exe can't be overwritten, but it
+    can be renamed: it becomes ET-Notes.old-<time>.exe, which the next start deletes. Returns an error text or ""."""
     current, new = Path(sys.executable), new_exe_path()
     old = current.with_name(f"{current.stem}.old-{int(time.time())}{current.suffix}")
     try:
@@ -426,14 +434,14 @@ def rebuild_launcher() -> str:
     try:
         staging.mkdir()
         code, out, err = run_quiet([CSC, "/nologo", "/target:winexe", "/optimize+", r"/win32icon:assets\t-notes.ico",
-                                    "/reference:System.Windows.Forms.dll", f"/out:{staging / 'T-Notes.exe'}",
+                                    "/reference:System.Windows.Forms.dll", f"/out:{staging / STARTER}",
                                     r"launcher\TNotesLauncher.cs"])
         if code != 0:
             return short(out or err)
-        target = APP_DIR / "T-Notes.exe"
+        target = APP_DIR / STARTER
         if target.exists():
-            target.rename(target.with_name(f"T-Notes.old-{int(time.time())}.exe"))
-        (staging / "T-Notes.exe").rename(target)
+            target.rename(target.with_name(f"{target.stem}.old-{int(time.time())}.exe"))
+        (staging / STARTER).rename(target)
         return ""
     except OSError as error:
         return short(str(error))
@@ -442,7 +450,7 @@ def rebuild_launcher() -> str:
 
 
 def fresh_environment() -> dict[str, str]:
-    """The environment for a new T-Notes that this one starts (the restart after an update). The one-file exe's own
+    """The environment for a new ET-Notes that this one starts (the restart after an update). The one-file exe's own
     settings stay out of it: where this copy unpacked itself (_PYI_...) and the Qt folders in there. Otherwise the
     new copy would run from this copy's unpack folder, which is deleted when this copy closes."""
     env = dict(os.environ)
@@ -461,7 +469,7 @@ def fresh_environment() -> dict[str, str]:
 def remove_old_builds() -> None:
     """Deletes what an update renamed away, and a download that was cut off. The built exe may sit in Downloads,
     so only its own files are touched."""
-    exe = Path(sys.executable) if FROZEN else APP_DIR / "T-Notes.exe"
+    exe = Path(sys.executable) if FROZEN else APP_DIR / STARTER
     try:
         for file in exe.parent.iterdir():
             name = file.name
@@ -709,7 +717,7 @@ PRIVATE_MARKS = ("ExcludeClipboardContentFromMonitorProcessing", "Clipboard View
 
 
 def is_private(mime: QMimeData) -> bool:
-    """True for copies that ask not to be kept: password managers (and T-Notes' own secrets) mark them."""
+    """True for copies that ask not to be kept: password managers (and ET-Notes' own secrets) mark them."""
     if IS_MAC:
         try:
             return keys.pasteboard_private()
@@ -736,7 +744,7 @@ def mark_private(mime: QMimeData) -> None:
 
 
 def clipboard_kind(mime: QMimeData | None) -> str:
-    """What a copy is to T-Notes: "picture" (it goes in Quick view), "text" (the Clipboard list) or "" (neither:
+    """What a copy is to ET-Notes: "picture" (it goes in Quick view), "text" (the Clipboard list) or "" (neither:
     copied files, whose names Qt would give as text, or nothing it keeps). A copy with text and a picture (Excel,
     Word) is text."""
     if mime is None:
@@ -851,8 +859,8 @@ class _PROPVARIANT(ctypes.Structure):
 
 
 def set_taskbar_identity(widget: QWidget) -> None:
-    """Shows the window on the taskbar as T-Notes with its own icon (not as Python), and makes pinning it pin
-    T-Notes.exe. The same as Terjiman and T-Player do."""
+    """Shows the window on the taskbar as ET-Notes with its own icon (not as Python), and makes pinning it pin
+    ET-Notes.exe. The same as Terjiman and T-Player do."""
     icon = sys.executable if FROZEN else ICON_PATH          # the built exe carries the icon itself (and stays put)
     values = ((5, APP_ID), (2, subprocess.list2cmdline(launch_command())), (4, APP_NAME), (3, f"{icon},0"))
     shell32 = ctypes.windll.shell32         # 5 ID, 2 RelaunchCommand, 4 RelaunchDisplayName, 3 RelaunchIcon
@@ -1253,7 +1261,7 @@ class CodeDialog(Dialog):
 
 
 class ShortcutDialog(Dialog):
-    """The two shortcuts: the one that opens T-Notes and the one for draw mode."""
+    """The two shortcuts: the one that opens ET-Notes and the one for draw mode."""
 
     def __init__(self, owner: "TNotes"):
         super().__init__(owner, owner.t("shortcut_title"))
@@ -2157,7 +2165,7 @@ class QuickCard(Card):
     """Quick view: draw mode's pictures (saved or copied), videos and GIFs, and pictures copied anywhere
     (Win+Shift+S, Copy image in a browser), newest first. A copied picture is kept as a file in the data folder's
     quick\\ folder (the newest 50, like the Clipboard list; older ones go to the Recycle Bin); the others stay where
-    they were saved. A file deleted or moved outside T-Notes leaves the list. Delete and Clean all move the files to
+    they were saved. A file deleted or moved outside ET-Notes leaves the list. Delete and Clean all move the files to
     the Recycle Bin."""
 
     def __init__(self, owner: "TNotes"):
@@ -2183,7 +2191,7 @@ class QuickCard(Card):
             if Path(shot["path"]).exists():
                 shots.append(shot)
             else:
-                o.store.delete_shot(shot["id"])          # deleted or moved outside T-Notes
+                o.store.delete_shot(shot["id"])          # deleted or moved outside ET-Notes
         searching = bool(o.query.strip())
         self.found = len(shots) if searching else 0
         self.title.setText(t("quick"))
@@ -2337,7 +2345,7 @@ class Panel(QDockWidget):
         self.topLevelChanged.connect(card.show_floating)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and self.isFloating():       # as in the window: Esc hides T-Notes
+        if event.key() == Qt.Key.Key_Escape and self.isFloating():       # as in the window: Esc hides ET-Notes
             self.card.owner.hide_window()
             return
         super().keyPressEvent(event)
@@ -2349,7 +2357,7 @@ class MainWindow(QWidget):
         self.owner = owner
         self.expanded = ""                                   # the panel shown alone, if one is
         self._before_expand: QByteArray | None = None        # the layout before that
-        self._hidden_with_window: list[Panel] = []           # panel windows away while T-Notes is hidden
+        self._hidden_with_window: list[Panel] = []           # panel windows away while ET-Notes is hidden
         self._default_sizes = False                          # the default layout's sizes, once the window has its own
         self._touched = False
         self.setObjectName("main")
@@ -2529,7 +2537,7 @@ class MainWindow(QWidget):
         return True
 
     def panels_on_screen(self) -> None:
-        """A panel window that is off every screen (one that was on a screen that is gone) comes back over T-Notes."""
+        """A panel window that is off every screen (one that was on a screen that is gone) comes back over ET-Notes."""
         for dock in self.docks.values():
             if dock.isFloating() and not any(screen.availableGeometry().intersects(dock.frameGeometry())
                                              for screen in QGuiApplication.screens()):
@@ -2660,7 +2668,7 @@ class MainWindow(QWidget):
             self._touched = True
             windows_touches(self)
         super().showEvent(event)
-        if not event.spontaneous():                    # the panel windows come back with T-Notes
+        if not event.spontaneous():                    # the panel windows come back with ET-Notes
             for dock in self._hidden_with_window:
                 dock.show()
             self._hidden_with_window = []
@@ -2669,7 +2677,7 @@ class MainWindow(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
-        if not event.spontaneous():                    # T-Notes hides (not minimised): its panel windows go too
+        if not event.spontaneous():                    # ET-Notes hides (not minimised): its panel windows go too
             self._hidden_with_window = [dock for dock in self.docks.values()
                                         if dock.isFloating() and not dock.isHidden()]
             for dock in self._hidden_with_window:
@@ -2761,9 +2769,9 @@ class TNotes(QObject):
         self.drawing: draw.DrawWindow | None = None     # draw mode, while it is on
         self._recorder: record.Recorder | None = None    # draw mode's recordings (made the first time one is)
         self.last_recording = ""                        # the last video or GIF saved
-        self._draw_waiting = False                      # draw mode starts in a moment (once T-Notes stepped aside)
+        self._draw_waiting = False                      # draw mode starts in a moment (once ET-Notes stepped aside)
         self._screen_permission_missing = False         # a Mac without the Screen Recording permission
-        self._show_after_drawing = False                # T-Notes stepped aside for draw mode and comes back after
+        self._show_after_drawing = False                # ET-Notes stepped aside for draw mode and comes back after
         self._first_show = True
         self._told_tray = False
         self._ignore_clipboard_until = 0.0
@@ -2840,7 +2848,7 @@ class TNotes(QObject):
         threading.Thread(target=self._remember_version, name="version", daemon=True).start()
         if not TEST:
             after(self, 5000, lambda: self.check_updates(quiet=True))
-            self._update_timer = QTimer(self)        # T-Notes stays in the tray for weeks: it looks again now and then
+            self._update_timer = QTimer(self)        # ET-Notes stays in the tray for weeks: it looks again now and then
             self._update_timer.setInterval(UPDATE_CHECK_HOURS * 3600 * 1000)
             self._update_timer.timeout.connect(lambda: self.check_updates(quiet=True))
             self._update_timer.start()
@@ -3053,8 +3061,8 @@ class TNotes(QObject):
             log(f"start with Windows not changed: {error}")
 
     def check_autostart(self) -> None:
-        """Turns start-with-Windows on the first time (the shortcut only works while T-Notes runs). Later starts
-        keep it pointing at this copy, so a T-Notes.exe moved from Downloads to Documents still starts."""
+        """Turns start-with-Windows on the first time (the shortcut only works while ET-Notes runs). Later starts
+        keep it pointing at this copy, so a ET-Notes.exe moved from Downloads to Documents still starts."""
         try:
             if not self.settings.get("autostart_done"):
                 self.settings.set("autostart_done", True)
@@ -3129,14 +3137,14 @@ class TNotes(QObject):
         if number == HOTKEY_DRAW:
             self.toggle_drawing()
         elif self.drawing is not None and not self.drawing.mouse_mode:
-            self.drawing.go_home()               # as the house button: T-Notes opens, the drawing and its bar stay
+            self.drawing.go_home()               # as the house button: ET-Notes opens, the drawing and its bar stay
         elif self.window_in_front():
             self.hide_window()
         else:
             self.show_window()
 
     def window_in_front(self) -> bool:
-        """Asks Windows itself: right after a switch to another program, Qt can still think T-Notes is in front, and
+        """Asks Windows itself: right after a switch to another program, Qt can still think ET-Notes is in front, and
         the shortcut would hide it instead of bringing it back."""
         w = self.window
         if not w.isVisible():
@@ -3157,7 +3165,7 @@ class TNotes(QObject):
         else:
             self.tray.showMessage(APP_NAME, text, self.icon, ms)
 
-    # ---- the shortcuts: "shortcut" opens T-Notes, "draw_shortcut" starts draw mode
+    # ---- the shortcuts: "shortcut" opens ET-Notes, "draw_shortcut" starts draw mode
     def register_shortcut(self, name: str = "shortcut") -> bool:
         parsed = parse_shortcut(self.settings.get(name)) or parse_shortcut(DEFAULTS[name])
         ok = bool(self.hotkeys) and bool(parsed) and self.hotkeys.set(*parsed, number=HOTKEYS[name])
@@ -3184,7 +3192,7 @@ class TNotes(QObject):
     # ---- draw mode (draw.py)
     def start_drawing(self, step_aside: bool = False) -> None:
         """Ctrl+Alt+D, the pen button and the menu come here. The shortcut draws on the screen just as it is; from
-        the button and the menu T-Notes steps aside first, and comes back when draw mode ends. In mouse mode they
+        the button and the menu ET-Notes steps aside first, and comes back when draw mode ends. In mouse mode they
         draw again, on the screen as it is then."""
         if self.drawing is not None and self.drawing.mouse_mode and not self.quitting:
             if step_aside and self.window.isVisible():
@@ -3236,12 +3244,12 @@ class TNotes(QObject):
             self._show_after_drawing = False
             self.show_window()
 
-    # what draw mode asks of T-Notes, besides t() and the settings
+    # what draw mode asks of ET-Notes, besides t() and the settings
     def text_font(self, text: str, size: float) -> QFont:
         return self.fonts.text(text, size)
 
     def pictures_folder(self) -> Path:
-        """Pictures\\T-Notes, where Save puts drawings. A test copy keeps them in its own folder instead."""
+        """Pictures\\ET-Notes, where Save puts drawings. A test copy keeps them in its own folder instead."""
         if os.environ.get("T_NOTES_HOME"):
             return HOME / "drawings"
         pictures = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
@@ -3251,7 +3259,7 @@ class TNotes(QObject):
         log(text)
 
     def videos_folder(self) -> Path:
-        """Videos\\T-Notes, where draw mode's videos go (GIFs go with the pictures). A test copy keeps them in its own
+        """Videos\\ET-Notes, where draw mode's videos go (GIFs go with the pictures). A test copy keeps them in its own
         folder instead."""
         if os.environ.get("T_NOTES_HOME"):
             return HOME / "videos"
@@ -3268,7 +3276,7 @@ class TNotes(QObject):
 
     def recording_saved(self, path: str, kind: str) -> None:
         """A video or GIF is saved: it goes on the clipboard as a file (to paste into a chat, an email or a folder),
-        into Quick view, and T-Notes says where it is."""
+        into Quick view, and ET-Notes says where it is."""
         self.last_recording = path
         log(f"{kind} saved: {path}")
         r = self._recorder
@@ -3307,8 +3315,8 @@ class TNotes(QObject):
         return HOME / "quick"
 
     def save_picture(self, image: QImage) -> Path:
-        """Draw mode's Save: into Pictures\\T-Notes as the picture type says, and into Quick view."""
-        path = pictures.save(image, Path(self.pictures_folder()), time.strftime("T-Notes %Y-%m-%d %H.%M.%S"),
+        """Draw mode's Save: into Pictures\\ET-Notes as the picture type says, and into Quick view."""
+        path = pictures.save(image, Path(self.pictures_folder()), time.strftime("ET-Notes %Y-%m-%d %H.%M.%S"),
                              self.picture_type())
         log(f"picture saved: {path.name}")
         self.add_shot(path, "picture", "saved", image=image)
@@ -3412,8 +3420,8 @@ class TNotes(QObject):
         return True
 
     def set_clipboard(self, mime: QMimeData, private: bool = False) -> None:
-        """Every copy T-Notes makes: it doesn't go in T-Notes' own lists. A secret is marked private, and so is
-        everything a test copy copies, so a real T-Notes running at the same time (and Win+V history) doesn't keep
+        """Every copy ET-Notes makes: it doesn't go in ET-Notes' own lists. A secret is marked private, and so is
+        everything a test copy copies, so a real ET-Notes running at the same time (and Win+V history) doesn't keep
         the tests' copies."""
         private = private or TEST
         self._ignore_clipboard_until = time.monotonic() + 1.0
@@ -3517,7 +3525,7 @@ class TNotes(QObject):
 
     def _remember_version(self) -> None:
         """Runs in a background thread at the start. A copy from GitHub remembers the commit it started with: when
-        the files on disk are newer (pulled from outside T-Notes), a restart finishes the update."""
+        the files on disk are newer (pulled from outside ET-Notes), a restart finishes the update."""
         code, head, _ = git("rev-parse", "HEAD") if GIT_COPY else (1, "", "")
         self._started_head = head if code == 0 else ""
         self._version_text = version_text()
@@ -3559,7 +3567,7 @@ class TNotes(QObject):
         self.later(lambda: self._update_checked(*found))
 
     def _look_for_release(self) -> tuple:
-        """The built T-Notes.exe: is there a newer release on GitHub, with a T-Notes.exe to download?"""
+        """The built ET-Notes.exe: is there a newer release on GitHub, with a ET-Notes.exe to download?"""
         release = latest_release()
         tag = str(release.get("tag_name") or "")
         if version_tuple(tag) <= version_tuple(VERSION) or not release_asset(release):
@@ -3880,7 +3888,7 @@ class TNotes(QObject):
             else:
                 return {"error": f"unknown {action}"}
             return {"ok": True}
-        if name == "clipboard_kind":                     # how T-Notes would read what is on the clipboard now
+        if name == "clipboard_kind":                     # how ET-Notes would read what is on the clipboard now
             mime = QGuiApplication.clipboard().mimeData()
             return {"kind": clipboard_kind(mime), "private": bool(mime is not None and is_private(mime))}
         if name == "picture_type":
@@ -4028,7 +4036,7 @@ class TNotes(QObject):
                 (folder / "Sample video.mp4", "video", "recorded", frame, 74.0),
                 (folder / "Sample animation.gif", "gif", "recorded", board, 4.8),
                 (pictures.save(photo, folder, "Copied sample", "jpg"), "picture", "clipboard", photo, 0.0),
-                (pictures.save(board, folder, "T-Notes sample", "png"), "picture", "saved", board, 0.0)):
+                (pictures.save(board, folder, "ET-Notes sample", "png"), "picture", "saved", board, 0.0)):
             if kind != "picture":
                 path.write_bytes(bytes(1_300_000 if kind == "video" else 420_000))     # stand-ins for the files
             self.add_shot(path, kind, origin, image=image, seconds=seconds)
@@ -4087,7 +4095,7 @@ class TNotes(QObject):
         self.app.quit()
 
     def draw_picture(self, folder: Path, name: str) -> None:
-        """Draw mode for the README: the T-Notes window on a made-up screen, with a few things drawn on it."""
+        """Draw mode for the README: the ET-Notes window on a made-up screen, with a few things drawn on it."""
         w = self.window
         self.settle()
         window = w.grab().toImage()
@@ -4140,7 +4148,7 @@ class TNotes(QObject):
 # ---------------------------------------------------------------- start
 
 def another_copy_running(tray_only: bool) -> bool:
-    """If T-Notes already runs, asks it to show its window (unless this is the start-up copy) and returns True."""
+    """If ET-Notes already runs, asks it to show its window (unless this is the start-up copy) and returns True."""
     socket = QLocalSocket()
     socket.connectToServer(SERVER_NAME)
     if not socket.waitForConnected(500):
@@ -4188,7 +4196,7 @@ def main() -> int:
     code = app.exec()
     if IS_MAC:
         # Everything is saved (shutdown ran when the app quit). Ending the process here skips Python's own clean-up,
-        # where Qt's and pyobjc's objects can go in an order that crashes, and macOS would say T-Notes quit unexpectedly.
+        # where Qt's and pyobjc's objects can go in an order that crashes, and macOS would say ET-Notes quit unexpectedly.
         for stream in (sys.stdout, sys.stderr):
             if stream:
                 stream.flush()

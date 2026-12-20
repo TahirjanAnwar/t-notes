@@ -1,10 +1,10 @@
-"""Checks that every program file inside T-Notes.app runs on an old enough macOS (from Terjiman).
+"""Checks that every program file inside ET-Notes.app runs on an old enough macOS (from Terjiman).
 
 Each Mac program file says the oldest macOS it needs (LC_BUILD_VERSION "minos", or LC_VERSION_MIN_MACOSX
 "version"). One file that needs a newer macOS is enough to stop the whole app from opening there, so this reads
 them all and fails if any needs more than the target.
 
-    python3 tools/mac_min_version.py dist-x86_64/T-Notes.app x86_64 10.15
+    python3 tools/mac_min_version.py dist-x86_64/ET-Notes.app x86_64 10.15
 """
 import re
 import subprocess

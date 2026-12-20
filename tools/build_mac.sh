@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds T-Notes.app and the .dmg on a Mac, with Python 3.11 from python.org (it runs on macOS 10.9+).
-#   bash tools/build_mac.sh arm64    -> dist-arm64/T-Notes-mac-AppleSilicon.dmg   (macOS 11 and newer)
-#   bash tools/build_mac.sh x86_64   -> dist-x86_64/T-Notes-mac-Intel.dmg         (macOS 10.15 and newer)
+# Builds ET-Notes.app and the .dmg on a Mac, with Python 3.11 from python.org (it runs on macOS 10.9+).
+#   bash tools/build_mac.sh arm64    -> dist-arm64/ET-Notes-mac-AppleSilicon.dmg   (macOS 11 and newer)
+#   bash tools/build_mac.sh x86_64   -> dist-x86_64/ET-Notes-mac-Intel.dmg         (macOS 10.15 and newer)
 # On an Apple Silicon Mac the Intel build runs under Rosetta. GitHub runs this for every release. Made from
 # Terjiman's tools/build_mac.sh (the icon-service check and the hang report come from there).
 set -euo pipefail
@@ -76,18 +76,18 @@ finished 600 $! || { echo "CHECK_DRAW FAILED"; exit 1; }
 echo "== build"
 export MACOSX_DEPLOYMENT_TARGET="$MINOS"
 run "$VENV/bin/python" -m PyInstaller tnotes.spec --noconfirm --distpath "dist-$ARCH" --workpath "build-$ARCH"
-codesign --force --deep --sign - "dist-$ARCH/T-Notes.app"      # ad-hoc: Apple Silicon only runs signed code
-run "$VENV/bin/python" tools/mac_min_version.py "dist-$ARCH/T-Notes.app" "$ARCH" "$MINOS"
+codesign --force --deep --sign - "dist-$ARCH/ET-Notes.app"      # ad-hoc: Apple Silicon only runs signed code
+run "$VENV/bin/python" tools/mac_min_version.py "dist-$ARCH/ET-Notes.app" "$ARCH" "$MINOS"
 
 echo "== the built app draws its windows (sample data, in a test folder)"
-APP="dist-$ARCH/T-Notes.app"
+APP="dist-$ARCH/ET-Notes.app"
 SHOTS="$PWD/dist-$ARCH/screenshots"
 export T_NOTES_HOME="$PWD/build-$ARCH/home"
 PICTURES=$(( $(ls locales/*.json | wc -l) + 2 * 10 ))   # the window in every language; 10 more in English and Uyghur
 
 shots() {   # shots PLATFORM: true when the app made every picture and quit within 3 minutes
   rm -rf "$SHOTS" "$T_NOTES_HOME"
-  QT_QPA_PLATFORM="$1" arch -"$ARCH" "$APP/Contents/MacOS/T-Notes" --screenshot "$SHOTS" &
+  QT_QPA_PLATFORM="$1" arch -"$ARCH" "$APP/Contents/MacOS/ET-Notes" --screenshot "$SHOTS" &
   finished 180 $! && [ "$(ls "$SHOTS" 2>/dev/null | grep -c '\.png$')" -eq "$PICTURES" ]
 }
 
@@ -112,13 +112,13 @@ fi
 echo "== the .dmg: the app and a link to Applications, to drag it there"
 STAGE="build-$ARCH/dmg"
 rm -rf "$STAGE" && mkdir -p "$STAGE"
-cp -R "dist-$ARCH/T-Notes.app" "$STAGE/"
+cp -R "dist-$ARCH/ET-Notes.app" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 for attempt in 1 2 3; do       # hdiutil sometimes reports "Resource busy" on build machines
-  if hdiutil create -volname "T-Notes" -srcfolder "$STAGE" -ov -format UDZO "dist-$ARCH/T-Notes-mac-$NAME.dmg"; then
+  if hdiutil create -volname "ET-Notes" -srcfolder "$STAGE" -ov -format UDZO "dist-$ARCH/ET-Notes-mac-$NAME.dmg"; then
     break
   fi
   [ "$attempt" = 3 ] && exit 1
   sleep 10
 done
-echo "Built dist-$ARCH/T-Notes-mac-$NAME.dmg"
+echo "Built dist-$ARCH/ET-Notes-mac-$NAME.dmg"

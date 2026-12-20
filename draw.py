@@ -1,6 +1,6 @@
-"""Draw mode for T-Notes: draw on the screen, or on a white or black board, to show and explain something.
+"""Draw mode for ET-Notes: draw on the screen, or on a white or black board, to show and explain something.
 
-T-Notes opens it with Ctrl+Alt+D, the pen button or the menu. It covers the screen under the mouse with a picture of
+ET-Notes opens it with Ctrl+Alt+D, the pen button or the menu. It covers the screen under the mouse with a picture of
 that screen, so a line never clicks anything underneath, and the drawing shows in screen sharing (Zoom, Teams, Meet)
 and in recordings like any other window.
   - pens in six colours, a highlighter, a laser pointer whose line fades away, arrows, boxes, circles, an eraser
@@ -9,25 +9,25 @@ and in recordings like any other window.
   - Ctrl+V pastes a picture (a screenshot made with Win+Shift+S, a copied picture, copied picture files), and picture
     files can be dragged in. The move tool moves them, a corner resizes them, Delete removes the chosen one.
   - Ctrl+C copies the page as one picture, Ctrl+S saves it: as a PNG, a JPG, or whichever of the two is smaller
-    (right-click a save button to choose; pictures.py). Both also land in T-Notes' Quick view. Ctrl+Z undoes; Esc
+    (right-click a save button to choose; pictures.py). Both also land in ET-Notes' Quick view. Ctrl+Z undoes; Esc
     ends draw mode
   - the area tool (S) picks one part of the page, to move and resize; then Copy and Save take only that part
   - the mouse button gives the normal mouse back, to click and type in other windows: the drawing stays over the
     real screen (a see-through window that lets every click through) and the bar stays. A pen, a colour or the draw
     shortcut draw again, on a new picture of the screen as it is then. The house button does the same and opens
-    T-Notes.
+    ET-Notes.
   - the record button makes a video of the screen (or of the area), the GIF button a GIF of up to 5 seconds, after
     3, 2, 1. On the screen page the mouse is given back first, so what moves on the screen is recorded, with the
     drawing over it; a pen draws on a new picture of the screen meanwhile, and the recording goes on. The bar is
     never in the recording (record.py does the recording).
 The bar is a little window of its own, so it can still be clicked while the drawing lets the clicks through. It
 isn't see-through (its round corners are a mask): Windows can keep only such windows out of recordings.
-It knows nothing else about T-Notes: the app (the host) gives it its texts, fonts, settings and the folder for
+It knows nothing else about ET-Notes: the app (the host) gives it its texts, fonts, settings and the folder for
 saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log(); copying
 and saving a picture go through host.copy_picture() and host.save_picture() (which add it to Quick view); for
 the mouse button host.screen_picture() (the screen as it is now), host.focus(), host.open_tnotes() and
-host.shortcut_text(); for recording host.recorder() (T-Notes' one record.Recorder, which outlives draw mode and
-tells T-Notes when a file is saved) and host.videos_folder().
+host.shortcut_text(); for recording host.recorder() (ET-Notes' one record.Recorder, which outlives draw mode and
+tells ET-Notes when a file is saved) and host.videos_folder().
 """
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ TOOLS = {"pen": "P", "marker": "H", "laser": "L", "arrow": "A", "box": "R", "cir
          "move": "M", "crop": "S"}                                # the key of each tool; crop is the area tool
 SHAPES = ("arrow", "box", "circle")
 REMEMBERED_TOOLS = ("pen", "marker", "laser", "arrow", "box", "circle")   # the next draw mode starts with these
-BOARDS = {"white": "#ffffff", "black": "#1b1c22"}                 # the black board in T-Notes' own dark colour
+BOARDS = {"white": "#ffffff", "black": "#1b1c22"}                 # the black board in ET-Notes' own dark colour
 SIZES = {"line": (4.0, 1.5, 40.0), "marker": (24.0, 8.0, 90.0), "eraser": (32.0, 10.0, 160.0)}   # start, min, max
 MARKER_ALPHA = 0.5
 LASER_FADE = 0.9                  # seconds a laser line stays
@@ -68,7 +68,7 @@ GLYPHS = {"pen": "", "marker": "", "arrow": "", "box": "", "circle":
           "copy": "", "save": "", "close": ""}
 GLYPHS["crop"] = ""         # Crop: the area tool
 GLYPHS["mouse"] = ""        # Mouse: the normal mouse, for other windows
-GLYPHS["home"] = ""         # Home: open T-Notes
+GLYPHS["home"] = ""         # Home: open ET-Notes
 CROP_DIM = QColor(0, 0, 0, 115)   # how much darker the page gets around the area
 STEP_ASIDE_MS = 150               # how long the drawing and the bar are away while the screen is pictured again
 CROP_MIN = 8                      # the smallest area a corner or a side can make, in screen points
@@ -438,7 +438,7 @@ def short_path(path: Path) -> str:
 # ---------------------------------------------------------------- the tool bar
 
 class Toolbar(QFrame):
-    """The bar at the top: T-Notes, colours, the mouse and the tools, undo and clear, the boards, pictures,
+    """The bar at the top: ET-Notes, colours, the mouse and the tools, undo and clear, the boards, pictures,
     recording, close. It is a little window of its own, over the drawing: it stays (and can be clicked) when the
     mouse button lets the drawing window go. It never takes the keys from the window that has them. Its edges move
     it. While recording it is kept out of the recording."""
@@ -449,7 +449,7 @@ class Toolbar(QFrame):
         self.canvas = canvas
         self.moved = False
         self._grab: QPointF | None = None
-        self.setWindowTitle("T-Notes - draw bar")
+        self.setWindowTitle("ET-Notes - draw bar")
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)         # also in mouse mode, when it isn't active
@@ -747,7 +747,7 @@ class InkWindow(QWidget):
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.canvas = canvas
-        self.setWindowTitle("T-Notes - drawing")
+        self.setWindowTitle("ET-Notes - drawing")
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -804,7 +804,7 @@ class Countdown(QWidget):
         super().__init__(canvas, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
-        self.setWindowTitle("T-Notes - countdown")
+        self.setWindowTitle("ET-Notes - countdown")
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -849,7 +849,7 @@ class DrawWindow(QWidget):
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.host = host
-        self.setWindowTitle("T-Notes - draw")
+        self.setWindowTitle("ET-Notes - draw")
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
@@ -905,7 +905,7 @@ class DrawWindow(QWidget):
         self._return_timer = QTimer(self)
         self._return_timer.setSingleShot(True)
         self._return_timer.timeout.connect(self._back_to_drawing)
-        self.recorder = host.recorder()            # T-Notes' one recorder: it outlives draw mode
+        self.recorder = host.recorder()            # ET-Notes' one recorder: it outlives draw mode
         self.rec_kind = ""                         # what this draw mode records: "video", "gif" or ""
         self.rec_count = 0                         # 3, 2, 1 before it starts
         self._rec_timer = QTimer(self)
@@ -970,7 +970,7 @@ class DrawWindow(QWidget):
         self._done = True
         self.laser_timer.stop()
         self._return_timer.stop()
-        if self.rec_kind:                          # a recording is saved (T-Notes says where); 3, 2, 1 just stops
+        if self.rec_kind:                          # a recording is saved (ET-Notes says where); 3, 2, 1 just stops
             self.recorder.cancel() if self.rec_count else self.recorder.stop()
             self._rec_timer.stop()
             self.countdown.hide()
@@ -1022,7 +1022,7 @@ class DrawWindow(QWidget):
             self.ink.show_toast(self.host.t("draw_mouse_hint", key=self.host.shortcut_text("draw_shortcut")), 7000)
 
     def go_home(self) -> None:
-        """The house button: T-Notes opens; the drawing and the bar stay, with the normal mouse."""
+        """The house button: ET-Notes opens; the drawing and the bar stay, with the normal mouse."""
         self.use_mouse(hint=False)
         if self.mouse_mode:
             self.host.open_tnotes()
@@ -1255,7 +1255,7 @@ class DrawWindow(QWidget):
         self.toast.move((self.width() - self.toast.width()) // 2, self.height() - self.toast.height() - 48)
 
     def notify(self, text: str, ms: int = 6000) -> None:
-        """A message from T-Notes (a recording was saved), where it can be seen now."""
+        """A message from ET-Notes (a recording was saved), where it can be seen now."""
         if self.mouse_mode:
             self.ink.show_toast(text, ms)
         else:
@@ -1869,7 +1869,7 @@ class DrawWindow(QWidget):
             self.use_mouse(hint=False)             # the real screen, with the drawing over it
         area = QRectF(self.crop) if self.crop is not None else QRectF(self.rect())
         folder = Path(self.host.videos_folder() if kind == "video" else self.host.pictures_folder())
-        path = pictures.unique_path(folder, time.strftime("T-Notes %Y-%m-%d %H.%M.%S"),
+        path = pictures.unique_path(folder, time.strftime("ET-Notes %Y-%m-%d %H.%M.%S"),
                                     ".mp4" if kind == "video" else ".gif")
         if not self.recorder.prepare(kind, record.screen_rect(self, area), str(path)):
             return
@@ -1930,7 +1930,7 @@ class DrawWindow(QWidget):
             self.bar.show_recording(self.rec_kind, "…", busy=True)
 
     def _recording_done(self) -> None:
-        """Saved, failed or stopped: the bar, the area and its little bar as before (T-Notes says what became of
+        """Saved, failed or stopped: the bar, the area and its little bar as before (ET-Notes says what became of
         it)."""
         self.rec_kind = ""
         self.rec_count = 0

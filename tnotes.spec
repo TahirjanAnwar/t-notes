@@ -1,9 +1,10 @@
-# PyInstaller recipe for the T-Notes people download: one T-Notes.exe on Windows, T-Notes.app on a Mac. Neither
-# needs Python. (setup.cmd's T-Notes.exe is something else: a small starter for a copy from GitHub, with its .venv.)
+# PyInstaller recipe for the ET-Notes people download: one ET-Notes.exe on Windows, ET-Notes.app on a Mac. Neither
+# needs Python. (setup.cmd's T-Notes.exe is something else: a small starter for a copy from GitHub, with its .venv;
+# it keeps its old name, like the data folder and the start-with-Windows entry: ET-Notes was T-Notes until 1.6.0.)
 #
-#   Windows:  tools\build_exe.cmd                                               -> dist\T-Notes.exe
+#   Windows:  tools\build_exe.cmd                                               -> dist\ET-Notes.exe
 #             or: .venv\Scripts\python.exe -m PyInstaller tnotes.spec --noconfirm --clean
-#   macOS:    tools/build_mac.sh arm64 | x86_64                                  -> dist-*/T-Notes-mac-*.dmg
+#   macOS:    tools/build_mac.sh arm64 | x86_64                                  -> dist-*/ET-Notes-mac-*.dmg
 # GitHub builds all three for a release (.github/workflows/build.yml).
 import platform
 import re
@@ -30,14 +31,14 @@ if MAC:
     a.datas = [entry for entry in a.datas if "/translations/" not in entry[0].replace("\\", "/").lower()]
     pyz = PYZ(a.pure)
     intel = platform.machine() == "x86_64"
-    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="T-Notes", console=False, upx=False,
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="ET-Notes", console=False, upx=False,
               argv_emulation=False)
-    coll = COLLECT(exe, a.binaries, a.datas, upx=False, name="T-Notes")
-    app = BUNDLE(coll, name="T-Notes.app", icon=str(ROOT / "assets" / "t-notes.png"),
+    coll = COLLECT(exe, a.binaries, a.datas, upx=False, name="ET-Notes")
+    app = BUNDLE(coll, name="ET-Notes.app", icon=str(ROOT / "assets" / "t-notes.png"),
                  bundle_identifier="com.tproduction.tnotes", version=VERSION,
                  info_plist={
-                     "CFBundleName": "T-Notes",
-                     "CFBundleDisplayName": "T-Notes",
+                     "CFBundleName": "ET-Notes",
+                     "CFBundleDisplayName": "ET-Notes",
                      "CFBundleShortVersionString": VERSION,
                      "CFBundleVersion": VERSION,
                      "LSUIElement": True,           # lives in the menu bar (like the tray on Windows), no Dock icon
@@ -49,7 +50,7 @@ else:
     from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable,
                                                      VarFileInfo, VarStruct, VSVersionInfo)
 
-    # Left out: what T-Notes never uses (Qt's own translations, TLS and network plugins, SVG (only a Mac draws its
+    # Left out: what ET-Notes never uses (Qt's own translations, TLS and network plugins, SVG (only a Mac draws its
     # icons with it), OpenGL, picture formats other than its .ico and what draw mode pastes: JPEG, GIF and WebP; PNG
     # and BMP are built into Qt), and what a build PC's PATH can slip in, like Git's OpenSSL or another program's
     # copy of the Windows C runtime (Windows 10 and 11 have that built in).
@@ -76,17 +77,17 @@ else:
         ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
         kids=[StringFileInfo([StringTable("040904B0", [
             StringStruct("CompanyName", "T-production"),
-            StringStruct("FileDescription", "T-Notes: day plan, notes, codes and clipboard"),
+            StringStruct("FileDescription", "ET-Notes: day plan, notes, screenshots, clipboard and codes"),
             StringStruct("FileVersion", VERSION),
-            StringStruct("InternalName", "T-Notes"),
+            StringStruct("InternalName", "ET-Notes"),
             StringStruct("LegalCopyright", "© 2026 TahirjanAnwar, MIT License"),
-            StringStruct("OriginalFilename", "T-Notes.exe"),
-            StringStruct("ProductName", "T-Notes"),
+            StringStruct("OriginalFilename", "ET-Notes.exe"),
+            StringStruct("ProductName", "ET-Notes"),
             StringStruct("ProductVersion", VERSION)])]),
             VarFileInfo([VarStruct("Translation", [1033, 1200])])])
     version_file = Path(workpath) / "version_info.txt"
     version_file.parent.mkdir(parents=True, exist_ok=True)
     version_file.write_text(str(info), encoding="utf-8")
 
-    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="T-Notes", console=False, upx=False,
+    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="ET-Notes", console=False, upx=False,
               icon=str(ROOT / "assets" / "t-notes.ico"), version=str(version_file))

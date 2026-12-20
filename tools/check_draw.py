@@ -6,7 +6,7 @@ drawing and the bar stay over the screen; drawing again pictures the screen anew
 video and a GIF (3, 2, 1, the stop button and its time, the bar kept out of the recording, Esc, closing; the frames
 come from made-up pictures, never from the real screen; each leaves a little picture for Quick view) and what is
 remembered for next time. It also leaves pictures of the tool bar and the area (English and Uyghur) and of a drawing
-in test-output\\draw, to look at. Its copies are marked private (a real T-Notes doesn't keep them), and the clipboard
+in test-output\\draw, to look at. Its copies are marked private (a real ET-Notes doesn't keep them), and the clipboard
 is put back as it was at the end.
 
     .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR]
@@ -59,8 +59,8 @@ class Settings:
 
 
 class Host:
-    """What T-Notes gives draw mode: texts, fonts, settings, the pictures folder, the log, the screen as it is now,
-    the focus, opening T-Notes and the shortcuts."""
+    """What ET-Notes gives draw mode: texts, fonts, settings, the pictures folder, the log, the screen as it is now,
+    the focus, opening ET-Notes and the shortcuts."""
 
     def __init__(self, lang: str):
         locales = tnotes.load_locales()
@@ -74,7 +74,7 @@ class Host:
         self.seen.fill(QColor("#000000"))
         self.files: list[tuple[str, str]] = []                    # recordings saved
         self.failures: list[str] = []
-        self.copies: list[QImage] = []                            # what Copy gave T-Notes (for Quick view)
+        self.copies: list[QImage] = []                            # what Copy gave ET-Notes (for Quick view)
         self._recorder: record.Recorder | None = None
 
     def screen_picture(self, window) -> QImage:
@@ -112,9 +112,9 @@ class Host:
         return OUT / "videos"
 
     def save_picture(self, image: QImage) -> Path:
-        """As T-Notes does: PNG, JPG or the smaller one, as the picture type setting says."""
+        """As ET-Notes does: PNG, JPG or the smaller one, as the picture type setting says."""
         kind = self.settings.get("picture_type") or "png"
-        return pictures.save(image, self.pictures_folder(), time.strftime("T-Notes %Y-%m-%d %H.%M.%S"), kind)
+        return pictures.save(image, self.pictures_folder(), time.strftime("ET-Notes %Y-%m-%d %H.%M.%S"), kind)
 
     def copy_picture(self, image: QImage) -> None:
         mime = QMimeData()
@@ -142,7 +142,7 @@ class Host:
 
 
 def put_on_clipboard(text: str = "", image: QImage | None = None) -> None:
-    """The test's own copies, marked private: a real T-Notes (and Win+V history) doesn't keep them."""
+    """The test's own copies, marked private: a real ET-Notes (and Win+V history) doesn't keep them."""
     mime = QMimeData()
     if image is not None:
         mime.setImageData(image)
@@ -162,7 +162,7 @@ def clipboard_copy() -> QMimeData:
 
 
 def desktop() -> QImage:
-    """A made-up screen: a dark wallpaper with the T-Notes window on it."""
+    """A made-up screen: a dark wallpaper with the ET-Notes window on it."""
     image = QImage(W, H, QImage.Format.Format_RGB32)
     p = QPainter(image)
     gradient = QLinearGradient(0, 0, W, H)
@@ -426,7 +426,7 @@ def checks(app: QApplication) -> int:
           len(saved) == 1 and Path(saved[0]).parent == OUT / "saved" and QImage(saved[0]).size() == copied.size(),
           str(saved))
     check("... and says where", "Saved" in w.state()["toast"], w.state()["toast"])
-    check("Copy also gives the picture to T-Notes, for Quick view",
+    check("Copy also gives the picture to ET-Notes, for Quick view",
           len(host.copies) == 1 and host.copies[0].size() == copied.size(), str(len(host.copies)))
 
     # the picture type: the save button's right-click menu
@@ -645,7 +645,7 @@ def checks(app: QApplication) -> int:
           items(w, "screen") == ["pen"] and alpha(300, 500) == 0 and alpha(300, 300) > 200, str(items(w, "screen")))
     w.bar.home.click()
     settle(app)
-    check("the house button opens T-Notes, and mouse mode stays", host.opened == 1 and w.mouse_mode, str(host.opened))
+    check("the house button opens ET-Notes, and mouse mode stays", host.opened == 1 and w.mouse_mode, str(host.opened))
     w.bar.tools["marker"].click()
     state = w.state()
     check("a pen on the bar draws again: first the drawing and the bar step aside",
@@ -778,7 +778,7 @@ def checks(app: QApplication) -> int:
     settle(app)
     state = w.state()
     path = Path(host.files[-1][0]) if host.files else OUT
-    check("Esc stops the recording; the video is saved in the videos folder (and T-Notes is told)",
+    check("Esc stops the recording; the video is saved in the videos folder (and ET-Notes is told)",
           bool(host.files) and host.files[-1][1] == "video" and path.parent == OUT / "videos"
           and path.suffix == ".mp4" and path.exists() and path.stat().st_size > 500, f"{host.files} {host.failures}")
     thumb = QImage.fromData(rec.thumb)

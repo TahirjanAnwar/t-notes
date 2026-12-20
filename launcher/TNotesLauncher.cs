@@ -1,4 +1,5 @@
-// T-Notes.exe: starts T-Notes with its own Python (.venv) and passes on its arguments (such as --tray).
+// T-Notes.exe: starts ET-Notes with its own Python (.venv) and passes on its arguments (such as --tray). It keeps
+// the name the app had until 1.6.0, so the desktop icon and "start with Windows" of earlier setups still find it.
 // setup.cmd builds it with the C# compiler that comes with Windows (.NET Framework 4), so there is a real
 // program with a name and an icon for the desktop, the Start menu and "start with Windows".
 using System;
@@ -8,9 +9,9 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("T-Notes")]
-[assembly: AssemblyDescription("T-Notes: day plan, notes, codes and clipboard")]
-[assembly: AssemblyProduct("T-Notes")]
+[assembly: AssemblyTitle("ET-Notes")]
+[assembly: AssemblyDescription("ET-Notes: day plan, notes, screenshots, clipboard and codes")]
+[assembly: AssemblyProduct("ET-Notes")]
 [assembly: AssemblyCompany("T-production")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
@@ -25,7 +26,7 @@ static class Launcher
         string script = Path.Combine(dir, "tnotes.py");
         if (!File.Exists(python) || !File.Exists(script))
         {
-            MessageBox.Show("T-Notes isn't set up yet.\n\nRun setup.cmd in:\n" + dir, "T-Notes",
+            MessageBox.Show("ET-Notes isn't set up yet.\n\nRun setup.cmd in:\n" + dir, "ET-Notes",
                             MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 1;
         }
@@ -41,7 +42,7 @@ static class Launcher
         }
         catch (Exception error)
         {
-            MessageBox.Show("T-Notes couldn't start:\n" + error.Message, "T-Notes",
+            MessageBox.Show("ET-Notes couldn't start:\n" + error.Message, "ET-Notes",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }

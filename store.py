@@ -1,4 +1,4 @@
-"""Everything T-Notes keeps, in one SQLite file (t-notes.db): the day plans, notes, codes, copied texts, and what
+"""Everything ET-Notes keeps, in one SQLite file (t-notes.db): the day plans, notes, codes, copied texts, and what
 Quick view lists (the pictures, videos and GIFs themselves are files: this keeps where they are and a little picture
 of each).
 
@@ -237,7 +237,7 @@ class Store:
         self.db.execute("DELETE FROM clips")
 
     # ---------------------------------------------------------------- Quick view
-    COPIES = ("copied", "clipboard")            # files T-Notes made itself, of copied pictures
+    COPIES = ("copied", "clipboard")            # files ET-Notes made itself, of copied pictures
 
     def shots(self, query: str = "") -> list[sqlite3.Row]:
         rows = self.db.execute("SELECT * FROM shots ORDER BY id DESC").fetchall()

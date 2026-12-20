@@ -1,7 +1,7 @@
-"""T-Notes' icons where the Windows icon font (Segoe MDL2 Assets / Segoe Fluent Icons) isn't there, as on a Mac:
+"""ET-Notes' icons where the Windows icon font (Segoe MDL2 Assets / Segoe Fluent Icons) isn't there, as on a Mac:
 the same icons, drawn as small line pictures (SVG, 24 x 24) in the same thin style. Each one is known by the code of
 its Segoe glyph, so the app asks for icons the same way on every system (glyph_pixmap in tnotes.py, icon_pixmap in
-draw.py). Drawn for T-Notes; nothing is taken from an icon set.
+draw.py). Drawn for ET-Notes; nothing is taken from an icon set.
 """
 from __future__ import annotations
 

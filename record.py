@@ -1,4 +1,4 @@
-"""Screen recording for T-Notes' draw mode: a video (MP4) or a GIF of up to 5 seconds, of the screen or of the area.
+"""Screen recording for ET-Notes' draw mode: a video (MP4) or a GIF of up to 5 seconds, of the screen or of the area.
 
 The screen is read the way screenshots are taken (GDI's BitBlt), with the mouse pointer drawn in. Videos are made by
 Windows' own H.264 encoder (Media Foundation: the one the Camera app and the Snipping Tool use, on the graphics card
@@ -38,7 +38,7 @@ VIDEO_QUALITY = 75                 # 0 to 100: sharp text, small files (quality-
 
 
 class RecordError(Exception):
-    """A recording that could not be made. Its text is a key for T-Notes' texts ("rec_no_media") or a message."""
+    """A recording that could not be made. Its text is a key for ET-Notes' texts ("rec_no_media") or a message."""
 
 
 def video_size(width: int, height: int) -> tuple[int, int]:
@@ -663,7 +663,7 @@ class GifFile:
 
     def __init__(self, path: str, width: int, height: int):
         try:
-            from PIL import Image                      # noqa: F401  (T-Notes starts quicker without it)
+            from PIL import Image                      # noqa: F401  (ET-Notes starts quicker without it)
         except ImportError as error:
             raise RecordError("Pillow is missing: run setup.cmd again") from error
         self.path, self.width, self.height = path, width, height
@@ -747,7 +747,7 @@ class Recorder(QObject):
         self._stop.clear()
         self._cancel = False
         self._hold_until = 0.0
-        self._thread = threading.Thread(target=self._run, args=(kind, tuple(rect), path), name="T-Notes recorder",
+        self._thread = threading.Thread(target=self._run, args=(kind, tuple(rect), path), name="ET-Notes recorder",
                                         daemon=True)
         self._thread.start()
         self.changed.emit()
@@ -776,7 +776,7 @@ class Recorder(QObject):
         self._stop.set()
 
     def finish_now(self, seconds: float = 10.0) -> None:
-        """At the end of T-Notes: stops, and waits until the file is finished."""
+        """At the end of ET-Notes: stops, and waits until the file is finished."""
         self.stop()
         if self._thread is not None:
             self._thread.join(seconds)
@@ -792,7 +792,7 @@ class Recorder(QObject):
             self._record(kind, rect, path)
         except RecordError as problem:
             error = str(problem)
-        except Exception as problem:  # noqa: BLE001  (a recording that fails must never take T-Notes down)
+        except Exception as problem:  # noqa: BLE001  (a recording that fails must never take ET-Notes down)
             error = f"{type(problem).__name__}: {problem}"
             self._log("recording failed: " + "".join(traceback.format_exception(problem)))
         finally:

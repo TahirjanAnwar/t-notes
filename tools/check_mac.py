@@ -1,9 +1,9 @@
-"""Mac checks that need no person at the keyboard (GitHub runs them on its Macs before building T-Notes.app):
+"""Mac checks that need no person at the keyboard (GitHub runs them on its Macs before building ET-Notes.app):
 
   - both shortcuts can be registered with Carbon and freed; Ctrl+Alt+N / Ctrl+Alt+D become ⌘⌥N / ⌘⌥D
   - the PIN lock with the Keychain: a test copy's own key (taken out of the Keychain again at the end), the right PIN
     opens a secret, a wrong one doesn't, a changed byte is noticed
-  - the login item (LaunchAgent) T-Notes would write
+  - the login item (LaunchAgent) ET-Notes would write
   - recording: a real picture of the screen through CoreGraphics (whatever the Mac allows without the Screen
     Recording permission), a video through Apple's encoder (AVFoundation, loaded straight from macOS) and a GIF
     from made-up frames, read back afterwards
@@ -95,7 +95,7 @@ check("the test key is out of the Keychain again", vt._mac_machine_key(make=Fals
 import plistlib  # noqa: E402
 
 agent = plistlib.loads(tnotes.launch_agent())
-check("the login item starts T-Notes in the menu bar", agent["RunAtLoad"] is True
+check("the login item starts ET-Notes in the menu bar", agent["RunAtLoad"] is True
       and agent["ProgramArguments"][-1] == "--tray" and agent["Label"] == "com.tproduction.tnotes",
       str(agent["ProgramArguments"]))
 check("a test copy never touches the login items", not tnotes.CAN_AUTOSTART)
@@ -159,11 +159,11 @@ for code in icons.SHAPES:
     if not any(image.pixelColor(x, y).alpha() for x in range(0, 32, 2) for y in range(0, 32, 2)):
         empty.append(f"{code:04X}")
 check(f"all {len(icons.SHAPES)} icons are drawn (no Windows icon font here)", not empty, ", ".join(empty))
-check("T-Notes uses the drawings on a Mac", not tnotes.glyph_family())
+check("ET-Notes uses the drawings on a Mac", not tnotes.glyph_family())
 check("a secret is copied marked private, as password managers do",
-      mackeys.copy_private_text("T-Notes Mac check") and mackeys.pasteboard_private()
-      and QGuiApplication.clipboard().text() == "T-Notes Mac check", QGuiApplication.clipboard().text())
-QGuiApplication.clipboard().setText("T-Notes Mac check, not private")
+      mackeys.copy_private_text("ET-Notes Mac check") and mackeys.pasteboard_private()
+      and QGuiApplication.clipboard().text() == "ET-Notes Mac check", QGuiApplication.clipboard().text())
+QGuiApplication.clipboard().setText("ET-Notes Mac check, not private")
 spin(0.3)
 check("... and an ordinary copy isn't", not mackeys.pasteboard_private())
 QGuiApplication.clipboard().clear()

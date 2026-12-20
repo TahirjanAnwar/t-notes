@@ -1,4 +1,4 @@
-# macOS build of T-Notes (tools/build_mac.sh), with Python 3.11 from python.org.
+# macOS build of ET-Notes (tools/build_mac.sh), with Python 3.11 from python.org.
 # The oldest macOS it runs on is 10.15 Catalina on Intel Macs, and 11 Big Sur on Apple Silicon Macs (their first).
 # That is why Qt is 6.4 here: newer Qt for Python needs macOS 11 (6.5.3+), 12 (6.8+), 13 (6.10+) or 14 (6.12).
 PySide6-Essentials==6.4.3

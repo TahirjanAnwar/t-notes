@@ -1,8 +1,8 @@
-# Builds T-Notes.exe (Windows) and the two Mac .dmg files (Apple Silicon, Intel) for a release.
+# Builds ET-Notes.exe (Windows) and the two Mac .dmg files (Apple Silicon, Intel) for a release.
 # Push a tag like v1.7.0, or "Run workflow" with a release tag: the files go into a DRAFT release, which is checked
 # (the Mac .dmg on a real Mac) and then published by hand. "Run workflow" without a tag, or a push to a branch
 # called build-..., only builds the files (see the run's artifacts). Made from Terjiman's build.yml.
-name: Build T-Notes
+name: Build ET-Notes
 
 on:
   push:
@@ -42,13 +42,13 @@ jobs:
         run: |
           .venv\Scripts\python.exe tools\check_store.py
           .venv\Scripts\python.exe tools\check_draw.py
-      - name: Build T-Notes.exe (as tools\build_exe.cmd does, with only Windows' own folders on PATH)
+      - name: Build ET-Notes.exe (as tools\build_exe.cmd does, with only Windows' own folders on PATH)
         shell: cmd
         run: tools\build_exe.cmd
       - uses: actions/upload-artifact@v4
         with:
-          name: T-Notes-windows
-          path: dist/T-Notes.exe
+          name: ET-Notes-windows
+          path: dist/ET-Notes.exe
 
   mac:
     strategy:
@@ -66,11 +66,11 @@ jobs:
         run: |
           curl -fsSLo python.pkg https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg
           sudo installer -pkg python.pkg -target /
-      - name: Build T-Notes.app and the .dmg
+      - name: Build ET-Notes.app and the .dmg
         run: bash tools/build_mac.sh ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
-          name: T-Notes-mac-${{ matrix.arch }}
+          name: ET-Notes-mac-${{ matrix.arch }}
           path: |
             dist-${{ matrix.arch }}/*.dmg
             dist-${{ matrix.arch }}/screenshots/
@@ -99,11 +99,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release || github.ref_name }}
         run: |
-          files=(artifacts/T-Notes-windows/T-Notes.exe artifacts/T-Notes-mac-arm64/*.dmg artifacts/T-Notes-mac-x86_64/*.dmg)
+          # T-Notes 1.1.0 to 1.6.0 update themselves with a file called T-Notes.exe: the same exe goes in under both names
+          cp artifacts/ET-Notes-windows/ET-Notes.exe T-Notes.exe
+          files=(artifacts/ET-Notes-windows/ET-Notes.exe T-Notes.exe artifacts/ET-Notes-mac-arm64/*.dmg artifacts/ET-Notes-mac-x86_64/*.dmg)
           if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
             gh release upload "$TAG" --clobber "${files[@]}"
             gh release edit "$TAG" --target "$GITHUB_SHA"
           else
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "T-Notes ${TAG#v}" \
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "ET-Notes ${TAG#v}" \
               --notes-file docs/release-notes.md "${files[@]}"
           fi

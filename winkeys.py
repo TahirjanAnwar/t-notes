@@ -1,4 +1,4 @@
-"""Windows helpers for T-Notes: the system-wide shortcuts and bringing a window to the front.
+"""Windows helpers for ET-Notes: the system-wide shortcuts and bringing a window to the front.
 The same code as in Terjiman, with room for a second shortcut (draw mode). Everything talks to user32 through
 ctypes, so no extra packages are needed.
 """
@@ -96,7 +96,7 @@ def window_pid(hwnd: int) -> int:
 
 
 def allow_others_to_focus() -> None:
-    """Lets the running T-Notes bring its window forward when a second copy is started."""
+    """Lets the running ET-Notes bring its window forward when a second copy is started."""
     user32.AllowSetForegroundWindow(ASFW_ANY)
 
 
@@ -189,7 +189,7 @@ shortcut_to_native = shortcut_to_windows        # the name tnotes.py uses on eve
 
 
 class HotkeyListener(threading.Thread):
-    """Owns the system-wide shortcuts, by number (T-Notes: 1 opens the window, 2 starts draw mode). RegisterHotKey
+    """Owns the system-wide shortcuts, by number (ET-Notes: 1 opens the window, 2 starts draw mode). RegisterHotKey
     belongs to a thread, so this thread runs its own message loop and calls callback(number) (on this thread) each
     time a shortcut is pressed."""
 

@@ -1,9 +1,9 @@
-"""Real-window test of T-Notes, with a test copy (its own data folder, test shortcut Ctrl+Alt+F11) and Notepad.
+"""Real-window test of ET-Notes, with a test copy (its own data folder, test shortcut Ctrl+Alt+F11) and Notepad.
 
 It works them with real keystrokes and checks that:
   - a normal start opens the window in front, with the cursor in the add-task box; typing + Enter adds a task
-  - the shortcut opens T-Notes over another program, closes it again when it is in front; Esc hides it
-  - copied text lands in the Clipboard list, but not copies marked private, nor T-Notes' own copies
+  - the shortcut opens ET-Notes over another program, closes it again when it is in front; Esc hides it
+  - copied text lands in the Clipboard list, but not copies marked private, nor ET-Notes' own copies
   - a copied secret is marked private (not in Win+V history) and leaves the clipboard after 30 seconds
   - the languages switch, search works, a note saves itself; Ctrl + the real mouse wheel, Ctrl + plus / minus and
     Ctrl+0 change the note's text size (as in Notepad)
@@ -11,11 +11,11 @@ It works them with real keystrokes and checks that:
   - draw mode (test shortcut Ctrl+Alt+F12), with the real mouse and keys: lines, keys for tools and colours, the
     right button rubs out, Ctrl+Z, the white board, pasting and moving a picture, Ctrl+C, Ctrl+S, the area (make,
     move and resize it; Ctrl+C, its Copy button and Ctrl+S take only that part; its remove button and Esc take it
-    away), Esc and the pen button (T-Notes steps aside and comes back). Copy and save only run on the white board,
+    away), Esc and the pen button (ET-Notes steps aside and comes back). Copy and save only run on the white board,
     so no picture of the real screen is copied or saved; the mouse goes back where it was.
   - the draw bar's mouse button over Notepad: the drawing stays over the screen, a real click goes through it to
-    Notepad and typing goes there; a pen on the bar draws again. The house button and the T-Notes shortcut open
-    T-Notes and keep the drawing; the draw shortcut draws again; the close button ends it all.
+    Notepad and typing goes there; a pen on the bar draws again. The house button and the ET-Notes shortcut open
+    ET-Notes and keep the drawing; the draw shortcut draws again; the close button ends it all.
   - recording, for real: a GIF of the white board (3, 2, 1; a line drawn meanwhile is in it, the bar and the 3, 2, 1
     are not; it stops by itself after 5 seconds and lands on the clipboard as a file), and a video of an area
     strictly inside the test's own Notepad while typing there (the typing and the drawing are in it, the bar and the
@@ -25,20 +25,20 @@ It works them with real keystrokes and checks that:
     clicks on a row's copy button (a video as a file; a picture as a file and a picture) and delete button (into the
     Recycle Bin); the ⋯ menu's picture type (draw mode then saves a JPG); how copies are read (files from Explorer
     are neither text nor picture; with private copies, so it runs always); a picture copied anywhere lands in it once,
-    copied files don't land in the Clipboard list (both only when the real T-Notes isn't running); Clean all asks,
+    copied files don't land in the Clipboard list (both only when the real ET-Notes isn't running); Clean all asks,
     then moves everything to the Recycle Bin. The test's files are taken out of the Recycle Bin again at the end
     (only files that came from the test folder).
   - the panels: the ⋯ menu's Codes, Panels and Workspace; Codes as a window of its own that hides and comes back
-    with T-Notes; real clicks on its put-back and close buttons; the Clipboard dragged by its title (the real mouse)
+    with ET-Notes; real clicks on its put-back and close buttons; the Clipboard dragged by its title (the real mouse)
     onto Notes makes tabs; a workspace saved with its dialog (real keys), Default, and the workspace again; while
     searching, a real click on the button for the closed Codes opens it; after a restart the layout is still there.
 It waits until nobody has touched the keyboard or mouse for a few seconds and stops at once if the window it is
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
-or picture) and never touches the real T-Notes data or the start-with-Windows list.
+or picture) and never touches the real ET-Notes data or the start-with-Windows list.
 
-    .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR] [--exe dist\\T-Notes.exe]
+    .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR] [--exe dist\\ET-Notes.exe]
 
-With --exe it checks the built one-file T-Notes.exe instead of tnotes.py, and also that the exe would start with
+With --exe it checks the built one-file ET-Notes.exe instead of tnotes.py, and also that the exe would start with
 Windows from its own place and leaves no unpacked files behind in the temp folder.
 """
 from __future__ import annotations
@@ -108,7 +108,7 @@ SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
 SRCCOPY, CAPTUREBLT = 0x00CC0020, 0x40000000
 WM_GETTEXT = 0x000D
 BLUE = (0x0a, 0x84, 0xff)                         # draw mode's blue (key 4)
-DRAW_WINDOWS = ("T-Notes - draw bar", "T-Notes - drawing")
+DRAW_WINDOWS = ("ET-Notes - draw bar", "ET-Notes - drawing")
 gdi32 = ctypes.WinDLL("gdi32")
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.WindowFromPoint.restype = wintypes.HWND
@@ -361,7 +361,7 @@ def set_clipboard(text: str, private: bool = False) -> None:
 
 def set_clipboard_picture(width: int, height: int, private: bool = True) -> None:
     """A green test picture on the clipboard, the way Win+Shift+S puts a screenshot there (a DIB). Unless private is
-    False it is kept out of the Win+V history (and so out of T-Notes' Quick view)."""
+    False it is kept out of the Win+V history (and so out of ET-Notes' Quick view)."""
     header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 32, 0, width * height * 4, 2835, 2835, 0, 0)
     pixels = bytes((0x46, 0x7D, 0x2D, 0xFF)) * (width * height)
     open_clipboard()
@@ -431,7 +431,7 @@ def command(line: str, timeout_ms: int = 3000, server: str = SERVER):
     socket = QLocalSocket()
     socket.connectToServer(server)
     if not socket.waitForConnected(timeout_ms):
-        raise ConnectionError("the test copy of T-Notes doesn't answer")
+        raise ConnectionError("the test copy of ET-Notes doesn't answer")
     socket.write((line + "\n").encode("utf-8"))
     socket.flush()
     socket.waitForBytesWritten(timeout_ms)
@@ -676,16 +676,16 @@ def check_draw_mode() -> None:
     d = command("draw_state")
     check("Esc ends draw mode", not d["open"])
 
-    # The pen button: T-Notes steps aside and comes back; the draw shortcut toggles
+    # The pen button: ET-Notes steps aside and comes back; the draw shortcut toggles
     command("show")
     wait_for(lambda s: s["visible"], 3, "the window")
     command("draw button")
     d = wait_draw(drawing_in_front, 5, "draw mode from the pen button")
     state = command("state")
-    check("the pen button: T-Notes steps aside for draw mode", not state["visible"] and state["drawing"])
+    check("the pen button: ET-Notes steps aside for draw mode", not state["visible"] and state["drawing"])
     window = d["window"]
     keys_to_drawing(VK_ESCAPE)
-    wait_for(lambda s: s["visible"] and not s["drawing"], 5, "T-Notes to come back")
+    wait_for(lambda s: s["visible"] and not s["drawing"], 5, "ET-Notes to come back")
     check("... and comes back when draw mode ends", True)
     command("hide")
     time.sleep(0.4)
@@ -777,37 +777,37 @@ def check_mouse_mode(pad: int) -> None:
     check("... and the mouse draws again", d["items"]["screen"] == ["pen", "pen"], str(d["items"]))
 
     bar_click("home")
-    wait_for(in_front, 5, "T-Notes from the house button")
+    wait_for(in_front, 5, "ET-Notes from the house button")
     d = command("draw_state")
-    check("the house button opens T-Notes in front; the drawing and the bar stay, with the normal mouse",
+    check("the house button opens ET-Notes in front; the drawing and the bar stay, with the normal mouse",
           d["open"] and d["mouse"] and d["ink"] and d["bar_shown"] and d["items"]["screen"] == ["pen", "pen"],
           f"{d['open']} {d.get('mouse')} {d.get('items')}")
     command("draw button")
-    d = wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "T-Notes' pen button to draw again")
+    d = wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "ET-Notes' pen button to draw again")
     state = command("state")
-    check("T-Notes' pen button then: T-Notes steps aside and the drawing goes on",
+    check("ET-Notes' pen button then: ET-Notes steps aside and the drawing goes on",
           not state["visible"] and d["items"]["screen"] == ["pen", "pen"], str(d["items"]))
     must_be_front(window, "draw mode")
     winkeys.combo(VK_ESCAPE)
-    wait_for(lambda s: s["visible"] and not s["drawing"], 5, "T-Notes to come back")
-    check("... Esc ends draw mode and T-Notes comes back", not draw_windows_shown(), str(draw_windows_shown()))
+    wait_for(lambda s: s["visible"] and not s["drawing"], 5, "ET-Notes to come back")
+    check("... Esc ends draw mode and ET-Notes comes back", not draw_windows_shown(), str(draw_windows_shown()))
     command("hide")
     time.sleep(0.4)
 
-    # The shortcuts: the T-Notes one opens T-Notes and keeps the drawing; the draw one draws again
+    # The shortcuts: the ET-Notes one opens ET-Notes and keeps the drawing; the draw one draws again
     winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
     d = wait_draw(drawing_in_front, 5, "draw mode")
     window = d["window"]
     winkeys.combo(VK_F11, winkeys.VK_CONTROL, winkeys.VK_MENU)
-    state = wait_for(in_front, 5, "the T-Notes shortcut to open T-Notes over the drawing")
+    state = wait_for(in_front, 5, "the ET-Notes shortcut to open ET-Notes over the drawing")
     d = command("draw_state")
-    check("the T-Notes shortcut while drawing opens T-Notes in front, and the drawing stays (mouse mode)",
+    check("the ET-Notes shortcut while drawing opens ET-Notes in front, and the drawing stays (mouse mode)",
           d["open"] and d["mouse"] and d["ink"] and d["bar_shown"], f"{d['open']} {d.get('mouse')}")
-    must_be_front(state["window"], "T-Notes")
+    must_be_front(state["window"], "ET-Notes")
     winkeys.combo(VK_F11, winkeys.VK_CONTROL, winkeys.VK_MENU)
-    wait_for(lambda s: not s["visible"], 3, "the T-Notes shortcut to hide T-Notes")
+    wait_for(lambda s: not s["visible"], 3, "the ET-Notes shortcut to hide ET-Notes")
     d = command("draw_state")
-    check("... the T-Notes shortcut hides it again, and the drawing stays", d["open"] and d["mouse"])
+    check("... the ET-Notes shortcut hides it again, and the drawing stays", d["open"] and d["mouse"])
     winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
     wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "the draw shortcut to draw again")
     check("the draw shortcut in mouse mode draws again, in front", True)
@@ -1104,7 +1104,7 @@ def check_quick_view(real_running: bool) -> list[str]:
     """Quick view with the real mouse (see the top of this file). Returns where its files went in the Recycle Bin,
     so the end of the test takes them out again."""
     command("show")
-    state = wait_for(in_front, 5, "T-Notes in front")
+    state = wait_for(in_front, 5, "ET-Notes in front")
     window = state["window"]
     q = command("quick")
     shots = q["shots"]
@@ -1120,14 +1120,14 @@ def check_quick_view(real_running: bool) -> list[str]:
     command(f"grab {OUT / 'quick-view.png'}")
 
     # Its copy button: a video as a file; a picture as a file and as a picture
-    must_be_front(window, "T-Notes")
+    must_be_front(window, "ET-Notes")
     set_clipboard("before the copy button", private=True)
     click_at(q["boxes"][0]["copy"], window, "the video's copy button")
     q = wait_command("quick", lambda q: q["clipboard"], 3, "the copied video")
     check("a real click on a video's copy button puts the file on the clipboard",
           [os.path.normcase(p) for p in q["clipboard"]] == [os.path.normcase(shots[0][0])], str(q["clipboard"]))
     index = next(i for i, shot in enumerate(shots) if shot[2] == "saved")
-    must_be_front(window, "T-Notes")
+    must_be_front(window, "ET-Notes")
     click_at(q["boxes"][index]["copy"], window, "a picture's copy button")
     q = wait_command("quick", lambda q: q["clipboard_image"][0] > 0, 3, "the copied picture")
     check("... and a picture's copy button the file and the picture itself",
@@ -1136,7 +1136,7 @@ def check_quick_view(real_running: bool) -> list[str]:
     # Its delete button: into the Recycle Bin
     index = next(i for i, shot in enumerate(shots) if shot[1] == "gif")
     gif = Path(shots[index][0])
-    must_be_front(window, "T-Notes")
+    must_be_front(window, "ET-Notes")
     click_at(q["boxes"][index]["delete"], window, "the GIF's delete button")
     q = wait_command("quick", lambda q: len(q["shots"]) == len(shots) - 1, 3, "the GIF to leave Quick view")
     check("a real click on delete moves the file to the Recycle Bin, and the row goes",
@@ -1169,7 +1169,7 @@ def check_quick_view(real_running: bool) -> list[str]:
     q = command("quick")
     check("... and it shows in Quick view", os.path.normcase(q["shots"][0][0]) == os.path.normcase(str(saved)))
 
-    # How T-Notes reads a copy, with copies marked private (so a real T-Notes doesn't keep them): files as
+    # How ET-Notes reads a copy, with copies marked private (so a real ET-Notes doesn't keep them): files as
     # Explorer copies them are neither text nor picture, a screenshot is a picture, a text is text
     for what, put, want in (("files copied in Explorer", lambda: set_clipboard_files([saved]), ""),
                             ("a copied screenshot", lambda: set_clipboard_picture(64, 48), "picture"),
@@ -1177,12 +1177,12 @@ def check_quick_view(real_running: bool) -> list[str]:
         put()
         time.sleep(0.3)
         reply = command("clipboard_kind")
-        check(f"T-Notes reads {what} as {want or 'neither text nor a picture'}", reply["kind"] == want
+        check(f"ET-Notes reads {what} as {want or 'neither text nor a picture'}", reply["kind"] == want
               and reply["private"], json.dumps(reply))
 
-    # Pictures copied anywhere (only when the real T-Notes isn't running: it would keep them too)
+    # Pictures copied anywhere (only when the real ET-Notes isn't running: it would keep them too)
     if real_running:
-        print("SKIP  a picture copied anywhere (the real T-Notes is running)", flush=True)
+        print("SKIP  a picture copied anywhere (the real ET-Notes is running)", flush=True)
     else:
         count = len(q["shots"])
         set_clipboard_picture(300, 200, private=False)
@@ -1205,7 +1205,7 @@ def check_quick_view(real_running: bool) -> list[str]:
 
     # Clean all: everything to the Recycle Bin, after a question
     command("show")
-    wait_for(in_front, 5, "T-Notes in front")
+    wait_for(in_front, 5, "ET-Notes in front")
     q = command("quick")
     files = [Path(shot[0]) for shot in q["shots"]]
     command("quick_do clear")
@@ -1222,7 +1222,7 @@ def check_quick_view(real_running: bool) -> list[str]:
 def check_panels() -> None:
     """The panels and workspaces with the real mouse (see the top of this file)."""
     command("show")
-    state = wait_for(in_front, 5, "T-Notes in front")
+    state = wait_for(in_front, 5, "ET-Notes in front")
     window = state["window"]
     menu = command("menu")["menu"]
     names = [item["text"] for item in menu]
@@ -1238,15 +1238,15 @@ def check_panels() -> None:
           [p[n]["area"] for n in ("today", "notes", "quick", "clips")] == ["LeftDockWidgetArea"] * 2
           + ["RightDockWidgetArea"] * 2 and not p["codes"]["open"], str([p[n]["area"] for n in p]))
 
-    # Codes from the menu: a window of its own, which hides and comes back with T-Notes
+    # Codes from the menu: a window of its own, which hides and comes back with ET-Notes
     command("menu_do Codes")
     p = wait_command("panels", lambda p: p["panels"]["codes"]["window"], 3, "Codes to open")["panels"]
     check("the menu's Codes opens it as a window of its own", p["codes"]["floating"] and p["codes"]["visible"])
     codes = p["codes"]["window"]
     command("hide")
-    wait_for(lambda s: not s["visible"], 3, "T-Notes to hide")
+    wait_for(lambda s: not s["visible"], 3, "ET-Notes to hide")
     p = command("panels")["panels"]
-    check("... it hides with T-Notes", not p["codes"]["visible"] and p["codes"]["open"])
+    check("... it hides with ET-Notes", not p["codes"]["visible"] and p["codes"]["open"])
     command("show")
     p = wait_command("panels", lambda p: p["panels"]["codes"]["visible"], 3, "Codes to come back")["panels"]
     check("... and comes back with it", p["codes"]["floating"])
@@ -1258,13 +1258,13 @@ def check_panels() -> None:
 
     # The close button, and the ⋯ menu opens it again
     winkeys.focus_window(window, 1.0)
-    must_be_front(window, "T-Notes")
+    must_be_front(window, "ET-Notes")
     click_at(p["codes"]["close_button"], window, "Codes' close button")
     p = wait_command("panels", lambda p: not p["panels"]["codes"]["open"], 3, "Codes to close")["panels"]
     check("a real click on a panel's close button closes it", True)
 
     # A panel dragged by its title onto another: they share the place, as tabs
-    must_be_front(window, "T-Notes")
+    must_be_front(window, "ET-Notes")
     title, target = p["clips"]["title"], p["notes"]["box"]
     start = (title[0] + title[2] // 2, title[1] + title[3] // 2)
     end = (target[0] + target[2] // 2, target[1] + target[3] // 2)
@@ -1303,7 +1303,7 @@ def check_panels() -> None:
     p = wait_command("panels", lambda p: p["found"], 3, "the search button")
     check("searching shows a button for the closed Codes when it has matches", p["found"] == ["Codes: 1 found"],
           str(p["found"]))
-    must_be_front(window, "T-Notes")
+    must_be_front(window, "ET-Notes")
     click_at(p["found_boxes"][0], window, "the search button")
     p = wait_command("panels", lambda p: p["panels"]["codes"]["open"], 3, "Codes to open")
     check("... a real click on it opens Codes, and the button goes", p["found"] == [], str(p["found"]))
@@ -1324,7 +1324,7 @@ def stop(process: subprocess.Popen) -> None:
         pass
     try:
         process.wait(10)
-    except subprocess.TimeoutExpired:      # the exe runs T-Notes in a second process: end both
+    except subprocess.TimeoutExpired:      # the exe runs ET-Notes in a second process: end both
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
         try:
             process.wait(5)
@@ -1367,7 +1367,7 @@ def main() -> int:
                                                     "language": "en"}), encoding="utf-8")
     real_running = real_tnotes_running()
     if real_running:
-        print("The real T-Notes is running: it would keep the test copies in your list, so the clipboard steps "
+        print("The real ET-Notes is running: it would keep the test copies in your list, so the clipboard steps "
               "are skipped (quit it to test them too).")
     run_before = run_key_value()
     real_before = REAL_HOME.exists()
@@ -1402,7 +1402,7 @@ def main() -> int:
                   reply.get("frozen") is True and str(reply.get("command", "")).lower() == wanted.lower(),
                   str(reply.get("command")))
         window = state["window"]
-        must_be_front(window, "T-Notes")
+        must_be_front(window, "ET-Notes")
         type_text("Buy milk")
         winkeys.combo(VK_RETURN)
         type_text(UYGHUR_TASK)
@@ -1427,42 +1427,42 @@ def main() -> int:
             raise Stop("couldn't bring Notepad to the front")
         must_be_front(pad, "Notepad")
         winkeys.combo(VK_F11, winkeys.VK_CONTROL, winkeys.VK_MENU)
-        wait_for(in_front, 5, "the shortcut to bring T-Notes to the front")
-        check("the shortcut brings T-Notes over another program", True)
-        must_be_front(window, "T-Notes")
+        wait_for(in_front, 5, "the shortcut to bring ET-Notes to the front")
+        check("the shortcut brings ET-Notes over another program", True)
+        must_be_front(window, "ET-Notes")
         winkeys.combo(VK_F11, winkeys.VK_CONTROL, winkeys.VK_MENU)
-        wait_for(lambda s: not s["visible"], 3, "the shortcut to hide T-Notes")
-        check("the shortcut hides T-Notes when it is in front", True)
+        wait_for(lambda s: not s["visible"], 3, "the shortcut to hide ET-Notes")
+        check("the shortcut hides ET-Notes when it is in front", True)
         time.sleep(0.4)
         front = winkeys.foreground()
         if front != pad and not winkeys.focus_window(pad, 2.0):
             raise Stop("couldn't bring Notepad back to the front")
         must_be_front(pad, "Notepad")
         winkeys.combo(VK_F11, winkeys.VK_CONTROL, winkeys.VK_MENU)
-        wait_for(in_front, 5, "T-Notes to open again")
-        must_be_front(window, "T-Notes")
+        wait_for(in_front, 5, "ET-Notes to open again")
+        must_be_front(window, "ET-Notes")
         winkeys.combo(VK_ESCAPE)
-        wait_for(lambda s: not s["visible"], 3, "Esc to hide T-Notes")
-        check("Esc hides T-Notes", True)
+        wait_for(lambda s: not s["visible"], 3, "Esc to hide ET-Notes")
+        check("Esc hides ET-Notes", True)
 
         # 3. The clipboard list
         command("add_code Test command|git status")      # outside the clipboard steps: the restart checks it too
         if real_running:
-            print("SKIP  clipboard steps (the real T-Notes is running)", flush=True)
+            print("SKIP  clipboard steps (the real ET-Notes is running)", flush=True)
         else:
-            set_clipboard("T-Notes test copy 1")
-            state = wait_for(lambda s: s["clips"][:1] == ["T-Notes test copy 1"], 3, "the copy in the list")
+            set_clipboard("ET-Notes test copy 1")
+            state = wait_for(lambda s: s["clips"][:1] == ["ET-Notes test copy 1"], 3, "the copy in the list")
             check("a copied text lands in the Clipboard list", True)
-            set_clipboard("T-Notes test secret (private)", private=True)
+            set_clipboard("ET-Notes test secret (private)", private=True)
             time.sleep(0.8)
             state = command("state")
-            check("a copy marked private is not kept", "T-Notes test secret (private)" not in state["clips"],
+            check("a copy marked private is not kept", "ET-Notes test secret (private)" not in state["clips"],
                   json.dumps(state["clips"][:3]))
             command("copy_code 0")
             time.sleep(0.8)
             state = command("state")
             check("one click copies a code", get_clipboard() == "git status", repr(get_clipboard()[:40]))
-            check("T-Notes' own copies are not added to the list", "git status" not in state["clips"])
+            check("ET-Notes' own copies are not added to the list", "git status" not in state["clips"])
             command("copy_secret sk-test-123456")
             time.sleep(0.8)
             state = command("state")
@@ -1498,34 +1498,34 @@ def main() -> int:
         # The note's text size, as in Notepad: Ctrl + the real mouse wheel, Ctrl + plus / minus, Ctrl+0
         x, y, width, height = state["note_editor"]
         x, y = x + width // 2, y + height // 2
-        if root_at(x, y) != state["window"]:          # another program's window came over it: T-Notes once more
+        if root_at(x, y) != state["window"]:          # another program's window came over it: ET-Notes once more
             command("show")
             time.sleep(0.6)
         if root_at(x, y) != state["window"]:
             raise Stop(f"the note isn't where it should be, so no click was made (there: {describe(root_at(x, y))})")
-        mouse_drag([(x, y)])                                  # into the note, which brings T-Notes to the front
-        state = wait_for(in_front, 3, "T-Notes in front")
+        mouse_drag([(x, y)])                                  # into the note, which brings ET-Notes to the front
+        state = wait_for(in_front, 3, "ET-Notes in front")
         check("a note starts at 100 %, without a zoom label", state["note_zoom"] == 100 and state["zoom_label"] == ""
               and state["note_size"] == 11, f"{state['note_zoom']} {state['note_size']} {state['zoom_label']!r}")
-        must_be_front(window, "T-Notes")
+        must_be_front(window, "ET-Notes")
         ctrl_wheel(1)
         state = command("state")
         check("Ctrl + the mouse wheel up makes the note's text bigger, and says how big",
               state["note_zoom"] == 110 and state["note_size"] == 12.1 and state["zoom_label"] == "‎110%",
               f"{state['note_zoom']} {state['note_size']} {state['zoom_label']!r}")
-        must_be_front(window, "T-Notes")
+        must_be_front(window, "ET-Notes")
         ctrl_wheel(-3)
         state = command("state")
         check("Ctrl + the mouse wheel down makes it smaller", state["note_zoom"] == 80 and state["note_size"] == 8.8
               and state["zoom_label"] == "‎80%", f"{state['note_zoom']} {state['note_size']}")
-        must_be_front(window, "T-Notes")
+        must_be_front(window, "ET-Notes")
         winkeys.combo(ord("0"), winkeys.VK_CONTROL)
         time.sleep(0.3)
         state = command("state")
         check("Ctrl+0 brings it back to 100 %, and the label goes",
               state["note_zoom"] == 100 and state["note_size"] == 11 and state["zoom_label"] == "",
               f"{state['note_zoom']} {state['zoom_label']!r}")
-        must_be_front(window, "T-Notes")
+        must_be_front(window, "ET-Notes")
         winkeys.combo(VK_OEM_PLUS, winkeys.VK_CONTROL)
         winkeys.combo(VK_OEM_PLUS, winkeys.VK_CONTROL)
         winkeys.combo(VK_OEM_MINUS, winkeys.VK_CONTROL)

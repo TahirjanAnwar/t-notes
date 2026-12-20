@@ -1,11 +1,13 @@
-# T-Notes
+# ET-Notes
+
+ET-Notes was called T-Notes until version 1.6.0: an update keeps all your notes, codes and settings.
 
 Your day plan, notes, screenshots, clipboard and codes in one small window, for Windows 10 and 11 and for Macs.
 Press **Ctrl+Alt+N** in any program to open it, and again (or Esc) to hide it (on a Mac: **⌘⌥N**).
 Press **Ctrl+Alt+D** to draw on the screen: to show something in a presentation, a video call or a recording.
 It can also record the screen as a video, or as a short GIF.
 
-![T-Notes in English](docs/screenshot-en.png)
+![ET-Notes in English](docs/screenshot-en.png)
 
 ## The panels
 
@@ -27,18 +29,18 @@ It can also record the screen as a video, or as a short GIF.
   leaves the clipboard after 30 seconds (it is not kept in the Win+V history either).
 
 The search box looks in all of them; a closed panel with matches gets a button next to the search box that opens
-it. The ⤢ button shows one panel big. The pin keeps T-Notes on top of other windows.
+it. The ⤢ button shows one panel big. The pin keeps ET-Notes on top of other windows.
 Both shortcuts can be changed: ⋯ menu → **Change shortcuts**.
 
 ### Your own layout: panels and workspaces
 
 - **Move a panel**: drag its title to another place in the window. Drop it on another panel and they share the
   place as tabs. Drag it out of the window, double-click its title, or click its ⧉ button, and it becomes a window of
-  its own (the same button puts it back). Panel windows hide and come back with T-Notes.
+  its own (the same button puts it back). Panel windows hide and come back with ET-Notes.
 - **Close a panel** with its ✕ button; ⋯ menu → **Panels** opens it again.
 - **Workspaces**: ⋯ menu → **Workspace** → **Save as a new workspace…** keeps where the panels are now, under a
   name. Pick it there later to get that layout back; **Default** puts everything back as at first.
-- T-Notes remembers the layout, also after a restart.
+- ET-Notes remembers the layout, also after a restart.
 
 ### Picture type
 
@@ -46,7 +48,7 @@ Both shortcuts can be changed: ⋯ menu → **Change shortcuts**.
 
 - **PNG**: the best quality (nothing is lost). The default.
 - **JPG**: a smaller file that looks the same (quality 92, all colour detail kept).
-- **Smallest file**: T-Notes makes both and keeps the smaller one.
+- **Smallest file**: ET-Notes makes both and keeps the smaller one.
 
 Tested on screenshots and photos: for photos and video frames a JPG is 4 to 10 times smaller than a PNG. For
 screenshots of apps and text, the PNG is usually the smaller file: a JPG that looks just as sharp is 1.5 to 5 times
@@ -54,7 +56,7 @@ bigger. **Smallest file** picks the right one for each picture.
 
 ## Draw on the screen
 
-Press **Ctrl+Alt+D** in any program, or click the pen button in T-Notes (it steps aside and comes back after).
+Press **Ctrl+Alt+D** in any program, or click the pen button in ET-Notes (it steps aside and comes back after).
 The screen holds still and you draw on it. **Esc** ends it.
 
 ![Draw mode](docs/screenshot-draw.png)
@@ -69,7 +71,8 @@ The screen holds still and you draw on it. **Esc** ends it.
   Drag a picture to move it, or a corner to make it bigger or smaller.
 - **Copy and save**: Ctrl+C copies the screen (or board) with your drawing as one picture, to paste in a chat or
   a document.
-  Ctrl+S saves it in `Pictures\T-Notes`, as the picture type says (right-click the save button to change it).
+  Ctrl+S saves it in `Pictures\ET-Notes`, as the picture type says (right-click the save button to change it).
+  (Pictures saved before the new name stay in `Pictures\T-Notes`; Quick view still shows them.)
   Both also show up in Quick view.
 - **Only one part**: press **S** (or click the crop button) and drag over the part you want. Drag inside it to move
   it, or a corner or a side to make it bigger or smaller. Copy and Save (also the buttons next to it) then take only
@@ -77,14 +80,14 @@ The screen holds still and you draw on it. **Esc** ends it.
 - **The mouse button** (next to the pen) gives you the normal mouse back, to click and type in your other windows.
   Your drawing and the bar stay on the screen. To draw again, click a pen or a colour, or press Ctrl+Alt+D:
   the drawing goes on over the screen as it is then.
-- **The house button** opens T-Notes, and your drawing stays (with the normal mouse). Ctrl+Alt+N does the same
+- **The house button** opens ET-Notes, and your drawing stays (with the normal mouse). Ctrl+Alt+N does the same
   while you draw.
 - **Record**: the record button records a video, the GIF button a GIF of up to 5 seconds (for short movements).
   They record the whole screen, or only the area if you chose one (a red frame shows it). After 3, 2, 1 you have
   the normal mouse: what you do in your windows is recorded, with your drawing over it. Click a pen to draw more
   (the screen holds still while you draw). Click the button again, or press Esc, to stop: a GIF also stops by
   itself after 5 seconds.
-  Videos go in `Videos\T-Notes`, GIFs in `Pictures\T-Notes`, and each one is also copied, so you can paste it
+  Videos go in `Videos\ET-Notes`, GIFs in `Pictures\ET-Notes`, and each one is also copied, so you can paste it
   straight into a chat, an email or a folder, and shows in Quick view. The bar and the 3, 2, 1 are not in the
   recording.
   Videos have no sound.
@@ -110,31 +113,31 @@ Teams or Meet, and screen recordings have it too.
 Get it from the **[Releases page](https://github.com/TahirjanAnwar/t-notes/releases/latest)**. Nothing else is needed:
 no Python, no Git.
 
-- Windows 10 and 11 (64-bit): **`T-Notes.exe`**
-- Mac with Apple Silicon (M1 and newer), macOS 11 and newer: **`T-Notes-mac-AppleSilicon.dmg`**
-- Mac with Intel, macOS 10.15 Catalina and newer: **`T-Notes-mac-Intel.dmg`**
+- Windows 10 and 11 (64-bit): **`ET-Notes.exe`**
+- Mac with Apple Silicon (M1 and newer), macOS 11 and newer: **`ET-Notes-mac-AppleSilicon.dmg`**
+- Mac with Intel, macOS 10.15 Catalina and newer: **`ET-Notes-mac-Intel.dmg`**
 
 ### On Windows
 
-1. Put `T-Notes.exe` where you want to keep it (Documents, for example) and double-click it.
+1. Put `ET-Notes.exe` where you want to keep it (Documents, for example) and double-click it.
 2. The first time, Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**.
    Windows says this about programs that aren't signed with a paid certificate.
-3. T-Notes opens. From then on it starts with Windows and waits in the tray, near the clock.
-   You can turn that off in the ⋯ menu (**Start T-Notes when Windows starts**).
+3. ET-Notes opens. From then on it starts with Windows and waits in the tray, near the clock.
+   You can turn that off in the ⋯ menu (**Start ET-Notes when Windows starts**).
 
-If you move `T-Notes.exe` to another folder later, double-click it once in its new place.
+If you move `ET-Notes.exe` to another folder later, double-click it once in its new place.
 
 ### On a Mac
 
-1. Open the `.dmg` and drag **T-Notes** onto **Applications**.
-2. The first time, macOS says it can't check the app, because T-Notes isn't signed with a paid Apple account:
-   - macOS 10.15 to 14: in Applications, right-click (or Control-click) **T-Notes**, choose **Open**, then **Open**.
-   - macOS 15 and newer: open T-Notes once, then go to **System Settings → Privacy & Security** and click
+1. Open the `.dmg` and drag **ET-Notes** onto **Applications**.
+2. The first time, macOS says it can't check the app, because ET-Notes isn't signed with a paid Apple account:
+   - macOS 10.15 to 14: in Applications, right-click (or Control-click) **ET-Notes**, choose **Open**, then **Open**.
+   - macOS 15 and newer: open ET-Notes once, then go to **System Settings → Privacy & Security** and click
      **Open Anyway**.
-3. T-Notes lives in the menu bar at the top (its blue note). Press **⌘⌥N** in any app to open it, **⌘⌥D** to draw.
-   It starts by itself when you log in; untick **Start T-Notes when Windows starts** in the ⋯ menu to stop that.
-4. Draw mode and recording need the **Screen Recording** permission. macOS asks the first time: switch T-Notes on
-   under **System Settings → Privacy & Security → Screen Recording**, then quit T-Notes (⋯ menu → **Quit**) and open
+3. ET-Notes lives in the menu bar at the top (its blue note). Press **⌘⌥N** in any app to open it, **⌘⌥D** to draw.
+   It starts by itself when you log in; untick **Start ET-Notes when Windows starts** in the ⋯ menu to stop that.
+4. Draw mode and recording need the **Screen Recording** permission. macOS asks the first time: switch ET-Notes on
+   under **System Settings → Privacy & Security → Screen Recording**, then quit ET-Notes (⋯ menu → **Quit**) and open
    it again. Without it, draw mode only sees your desktop picture (the white and black boards still work).
 
 On a Mac the keys use ⌘ where Windows uses Ctrl: ⌘C and ⌘S copy and save in draw mode, ⌘ + the mouse wheel zooms a
@@ -145,44 +148,45 @@ note. A new version doesn't install itself there: its Update button opens the do
 For a copy you can change: you need [Python 3.12](https://www.python.org/downloads/) and
 [Git](https://git-scm.com/download/win).
 
-1. `git clone https://github.com/TahirjanAnwar/t-notes.git T-Notes`
-2. Double-click **`setup.cmd`** in the `T-Notes` folder. It installs Qt for Python and Pillow into `.venv`, builds a small
-   `T-Notes.exe` starter, puts T-Notes on the desktop and in the Start menu, and starts it.
+1. `git clone https://github.com/TahirjanAnwar/t-notes.git ET-Notes`
+2. Double-click **`setup.cmd`** in the `ET-Notes` folder. It installs Qt for Python and Pillow into `.venv`, builds a small
+   `T-Notes.exe` starter (it keeps the old name), puts ET-Notes on the desktop and in the Start menu, and starts it.
 
 ## Updates
 
-T-Notes looks for a new version on GitHub when it starts, and every 6 hours after that. When there is one, a blue
+ET-Notes looks for a new version on GitHub when it starts, and every 6 hours after that. When there is one, a blue
 **Update** button shows up at the top of the window, and Windows shows a message.
-Click it, then **Install update**: T-Notes downloads the new `T-Notes.exe`, checks it, puts it in place of the old
+Click it, then **Install update**: ET-Notes downloads the new `ET-Notes.exe`, checks it, puts it in place of the old
 one and starts again. Your notes, codes and settings stay as they are.
 You can also look yourself: ⋯ menu → **Check for updates**.
 The check only asks GitHub which version is the newest: nothing about you or your notes is sent.
 
 A copy from GitHub (with Python) updates itself the same way, with `git pull`.
 
-T-Notes 1.0.0 doesn't have the button yet. To get the new version once by hand: quit T-Notes (⋯ menu → **Quit**),
-download the new `T-Notes.exe`, put it in place of the old one and start it.
+A `T-Notes.exe` from before the new name updates itself the same way and keeps its file name; it is ET-Notes inside.
+Version 1.0.0 doesn't have the button yet. To get the new version once by hand: quit it (⋯ menu → **Quit**),
+download the new `ET-Notes.exe`, put it in place of the old one and start it.
 
 ## Your data
 
 Everything stays on this PC, in `%APPDATA%\T-Notes\t-notes.db` (on a Mac `~/Library/Application Support/T-Notes`),
-with a copy each day in `backups\` (the last 14 days).
+with a copy each day in `backups\` (the last 14 days). The folder keeps the old name, so nothing has to move.
 Secret codes are locked with your PIN and your Windows account (on a Mac: a key in your Keychain), so they open only
 on this computer.
 If you forget the PIN, the locked codes can't be opened: "Forgot PIN?" deletes them and you make a new PIN.
 Bank passwords belong in a password manager, not here.
 
-## Remove T-Notes
+## Remove ET-Notes
 
-1. In the ⋯ menu, untick **Start T-Notes when Windows starts**, then click **Quit**.
-2. Delete `T-Notes.exe` (or the folder of a GitHub copy).
+1. In the ⋯ menu, untick **Start ET-Notes when Windows starts**, then click **Quit**.
+2. Delete `ET-Notes.exe` (or the folder of a GitHub copy).
 3. Your notes stay in `%APPDATA%\T-Notes`. Delete that folder too if you don't need them anymore.
 
 ## Languages
 
 English, Uyghur, Turkish, Arabic and Dutch (⋯ menu → Language).
 
-![T-Notes in Uyghur](docs/screenshot-ug.png)
+![ET-Notes in Uyghur](docs/screenshot-ug.png)
 
 ## For developers
 
@@ -193,14 +197,14 @@ English, Uyghur, Turkish, Arabic and Dutch (⋯ menu → Language).
   (Media Foundation), GIFs with Pillow
 - `pictures.py`: saving pictures as PNG, JPG (Pillow) or the smaller of the two; Quick view's little pictures; the
   Recycle Bin
-- `store.py`: everything T-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt; on a
+- `store.py`: everything ET-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt; on a
   Mac a Keychain key + scrypt)
 - `winkeys.py`: the system-wide shortcuts and bringing a window to the front (Win32 through ctypes); `mackeys.py` the
   same on a Mac (Carbon hot keys, AppKit), and draw mode's place over the menu bar
 - `icons.py`: the icons as small drawings, where the Windows icon font isn't there (a Mac)
 - `locales/*.json`: the app's texts in five languages
-- `tnotes.spec` and `tools\build_exe.cmd`: build the one-file `dist\T-Notes.exe` for the Releases page (PyInstaller);
-  `tools/build_mac.sh` builds `T-Notes.app` and its `.dmg` on a Mac (with `requirements-mac.txt`). GitHub builds all
+- `tnotes.spec` and `tools\build_exe.cmd`: build the one-file `dist\ET-Notes.exe` for the Releases page (PyInstaller);
+  `tools/build_mac.sh` builds `ET-Notes.app` and its `.dmg` on a Mac (with `requirements-mac.txt`). GitHub builds all
   three for a release (`.github/workflows/build.yml`): a tag like `v1.7.0` makes a draft release with them
 
 Checks:
@@ -208,7 +212,7 @@ Checks:
 ```
 .venv\Scripts\python.exe tools\check_store.py
 .venv\Scripts\python.exe tools\check_draw.py
-.venv\Scripts\python.exe tools\check_app.py [--exe dist\T-Notes.exe]
+.venv\Scripts\python.exe tools\check_app.py [--exe dist\ET-Notes.exe]
 .venv\Scripts\python.exe tools\check_update.py
 ```
 
@@ -220,10 +224,10 @@ Checks:
 - `check_app.py`: the real window with real keystrokes and mouse (draw mode too, and its mouse button over Notepad;
   recording a GIF of the white board and a video inside the test's own Notepad; the note's text size; Quick view's
   buttons and the Recycle Bin; moving panels, panel windows and workspaces), in a test copy with its own data. With
-  `--exe` it checks the built `T-Notes.exe` the same way.
-- `check_update.py`: the update button for real. A copy of the built `T-Notes.exe` updates itself from a little
+  `--exe` it checks the built `ET-Notes.exe` the same way.
+- `check_update.py`: the update button for real. A copy of the built `ET-Notes.exe` updates itself from a little
   server on this PC that plays GitHub (a damaged download is refused, a good one is swapped in), and a test clone
-  updates itself with `git pull`. Build `dist\T-Notes.exe` first.
+  updates itself with `git pull`. Build `dist\ET-Notes.exe` first.
 - `tnotes.py --screenshot DIR` with `T_NOTES_HOME` set: pictures of the window in every language, and of draw mode,
   with sample data
 - `check_mac.py` (on a Mac; GitHub runs it before each Mac build): the shortcuts, the Keychain lock, the login item,
@@ -231,6 +235,6 @@ Checks:
 
 ## License
 
-T-Notes' own code is under the [MIT License](LICENSE): you may use, change and share it, as long as you keep the
-copyright notice. `T-Notes.exe` also contains Python (PSF License), Qt for Python (LGPL v3) and Pillow (MIT-CMU
+ET-Notes' own code is under the [MIT License](LICENSE): you may use, change and share it, as long as you keep the
+copyright notice. `ET-Notes.exe` also contains Python (PSF License), Qt for Python (LGPL v3) and Pillow (MIT-CMU
 License), which keep their own licenses. The code and the build recipe are here, so anyone can build it again with their own copy of them.

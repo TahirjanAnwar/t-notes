@@ -1,5 +1,5 @@
-"""macOS helpers for T-Notes, the same functions as winkeys.py: the two system-wide shortcuts (Carbon hot keys, which
-need no permission), bringing T-Notes to the front (AppKit), and what draw mode needs from the window server: its
+"""macOS helpers for ET-Notes, the same functions as winkeys.py: the two system-wide shortcuts (Carbon hot keys, which
+need no permission), bringing ET-Notes to the front (AppKit), and what draw mode needs from the window server: its
 windows over the menu bar and the Dock, kept out of screen recordings (NSWindow sharingType), and the Screen
 Recording permission. Also the clipboard's private marks of password managers (nspasteboard.org).
 
@@ -53,7 +53,7 @@ def ns_window(window_id: int):
 
 
 def focus_window(window_id: int, timeout: float = 0.6) -> bool:
-    """Brings T-Notes and this window of it to the front, with the keyboard. True when T-Notes is the active app."""
+    """Brings ET-Notes and this window of it to the front, with the keyboard. True when ET-Notes is the active app."""
     app = AppKit.NSApplication.sharedApplication()
     app.activateIgnoringOtherApps_(True)
     window = ns_window(window_id)
@@ -95,7 +95,7 @@ def kept_out(window_id: int) -> bool:
 
 
 def screen_capture_allowed() -> bool | None:
-    """Has T-Notes the Screen Recording permission (draw mode's picture of the screen, and recording)? None when
+    """Has ET-Notes the Screen Recording permission (draw mode's picture of the screen, and recording)? None when
     macOS can't tell (10.15: the first picture asks)."""
     check = getattr(Quartz, "CGPreflightScreenCaptureAccess", None)
     return bool(check()) if check is not None else None
@@ -162,7 +162,7 @@ _QT_SPECIAL.update({
 
 def shortcut_to_native(key: int, ctrl: bool, shift: bool, alt: bool, meta: bool) -> tuple[int, int] | None:
     """(Carbon modifiers, Mac key code), or None. Qt on macOS calls Cmd "Control" and the Control key "Meta", so
-    T-Notes' Ctrl+Alt+N is Cmd+Option+N (⌘⌥N) on a Mac."""
+    ET-Notes' Ctrl+Alt+N is Cmd+Option+N (⌘⌥N) on a Mac."""
     if key in _QT_SPECIAL:
         code = _QT_SPECIAL[key]
     elif key == 0x20:
@@ -215,7 +215,7 @@ SIGNATURE = _fourcc("TNTS")
 
 
 class HotkeyListener:
-    """The system-wide shortcuts, by number (1 opens T-Notes, 2 starts draw mode), through Carbon's
+    """The system-wide shortcuts, by number (1 opens ET-Notes, 2 starts draw mode), through Carbon's
     RegisterEventHotKey. macOS calls callback(number) on the main thread each time one is pressed. Use it from the
     main thread."""
 

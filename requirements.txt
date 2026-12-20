@@ -1,5 +1,5 @@
 # Install with:  .venv\Scripts\python.exe -m pip install -r requirements.txt
-# Qt for Python (only its essential parts) and Pillow (for draw mode's GIFs) are all T-Notes needs; the rest comes
+# Qt for Python (only its essential parts) and Pillow (for draw mode's GIFs) are all ET-Notes needs; the rest comes
 # with Python and Windows (videos are made by Windows' own encoder).
 PySide6-Essentials==6.12.0
 Pillow==13.0.0

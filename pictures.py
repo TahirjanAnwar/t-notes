@@ -1,4 +1,4 @@
-"""Pictures for T-Notes: saving one as a PNG, as a JPG that looks the same, or as whichever of the two files is
+"""Pictures for ET-Notes: saving one as a PNG, as a JPG that looks the same, or as whichever of the two files is
 smaller; the little pictures Quick view shows; moving files to the Recycle Bin.
 
 What the JPG setting rests on (tested on screenshots of an app, a page of text and a white board, on photos, and on
@@ -43,7 +43,7 @@ def png_bytes(image: QImage) -> bytes:
 
 def _pillow(image: QImage, mode: str):
     """The picture for Pillow: "RGB" (made opaque) or "RGBA"."""
-    from PIL import Image                       # T-Notes starts quicker without it
+    from PIL import Image                       # ET-Notes starts quicker without it
     if mode == "RGBA":
         image = image.convertToFormat(QImage.Format.Format_ARGB32)        # B, G, R, A in memory
         raw = "BGRA"

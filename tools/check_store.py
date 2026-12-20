@@ -155,9 +155,9 @@ def check_vault(s: st.Store) -> None:
 
 
 def check_shots(s: st.Store) -> None:
-    saved = s.add_shot(r"C:\Pictures\T-Notes\T-Notes 2026-12-18 10.00.00.png", "picture", "saved", 1920, 1080,
+    saved = s.add_shot(r"C:\Pictures\ET-Notes\ET-Notes 2026-12-18 10.00.00.png", "picture", "saved", 1920, 1080,
                        thumb=b"jpg")
-    video = s.add_shot(r"C:\Videos\T-Notes\T-Notes 2026-12-18 10.01.00.mp4", "video", "recorded", 1280, 720, 12.5)
+    video = s.add_shot(r"C:\Videos\ET-Notes\ET-Notes 2026-12-18 10.01.00.mp4", "video", "recorded", 1280, 720, 12.5)
     copies = [s.add_shot(f"C:\\quick\\Copied {i}.jpg", "picture", "clipboard", 800, 600, digest=f"d{i}")
               for i in range(5)]
     rows = s.shots()
