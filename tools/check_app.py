@@ -13,6 +13,9 @@ It works them with real keystrokes and checks that:
     move and resize it; Ctrl+C, its Copy button and Ctrl+S take only that part; its remove button and Esc take it
     away), Esc and the pen button (ET-Notes steps aside and comes back). Copy and save only run on the white board,
     so no picture of the real screen is copied or saved; the mouse goes back where it was.
+  - the real mouse wheel changes the pen's size, over the board and over the bar's buttons, and the new size shows next
+    to the mouse; the text button, a click on the white board and real typing (Uyghur too) make a text box; the wheel
+    and a colour change it while typing; Esc finishes it, a click opens it again, dragging moves it
   - the draw bar's mouse button over Notepad: the drawing stays over the screen, a real click goes through it to
     Notepad and typing goes there; a pen on the bar draws again. The house button and the ET-Notes shortcut open
     ET-Notes and keep the drawing; the draw shortcut draws again; the close button ends it all.
@@ -36,10 +39,11 @@ It waits until nobody has touched the keyboard or mouse for a few seconds and st
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
 or picture) and never touches the real ET-Notes data or the start-with-Windows list.
 
-    .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR] [--exe dist\\ET-Notes.exe]
+    .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR] [--exe dist\\ET-Notes.exe] [--only text]
 
 With --exe it checks the built one-file ET-Notes.exe instead of tnotes.py, and also that the exe would start with
 Windows from its own place and leaves no unpacked files behind in the temp folder.
+--only text checks just the mouse wheel and the text boxes (under a minute).
 """
 from __future__ import annotations
 
@@ -69,6 +73,11 @@ EXE = None
 if "--exe" in ARGS:
     _index = ARGS.index("--exe")
     EXE = Path(ARGS[_index + 1]).resolve()
+    del ARGS[_index:_index + 2]
+ONLY = ""
+if "--only" in ARGS:
+    _index = ARGS.index("--only")
+    ONLY = ARGS[_index + 1]
     del ARGS[_index:_index + 2]
 OUT = Path(ARGS[0] if ARGS else ROOT / "test-output" / ("exe" if EXE else "app")).resolve()
 HOME = OUT / "home"
@@ -140,6 +149,10 @@ results: list[tuple[str, bool, str]] = []
 
 class Stop(Exception):
     pass
+
+
+class Done(Exception):
+    """--only: the chosen part is done."""
 
 
 def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -248,6 +261,21 @@ def ctrl_wheel(clicks: int) -> None:
     events.append(winkeys._key(winkeys.VK_CONTROL, True))
     winkeys.send(events)
     time.sleep(0.3)
+
+
+def wheel_at(x: int, y: int, clicks: int, window: int) -> None:
+    """Turns the real mouse wheel over x, y (clicks > 0: away from you), only when window is what is there."""
+    if root_at(x, y) != window:
+        raise Stop(f"another window is where the wheel should turn, so it wasn't turned (there: {describe(root_at(x, y))})")
+    mouse(MOUSE_MOVE, x, y)
+    time.sleep(0.1)
+    for _ in range(abs(clicks)):
+        event = winkeys.INPUT(type=INPUT_MOUSE)
+        event.u.mi = winkeys.MOUSEINPUT(0, 0, (WHEEL_STEP if clicks > 0 else -WHEEL_STEP) & 0xFFFFFFFF, MOUSE_WHEEL, 0,
+                                        0)
+        winkeys.send([event])
+        time.sleep(0.05)
+    time.sleep(0.2)
 
 
 def root_at(x: int, y: int) -> int:
@@ -696,6 +724,98 @@ def check_draw_mode() -> None:
     winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
     d = wait_draw(lambda s: not s["open"], 3, "the draw shortcut to end draw mode")
     check("the draw shortcut ends draw mode again", True)
+
+
+def check_wheel_and_text() -> None:
+    """The mouse wheel's sizes and the text box, with the real mouse and keys, on the white board."""
+    screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    user32.SetCursorPos(screen_w // 2, screen_h // 2)
+    time.sleep(0.2)
+    winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
+    d = wait_draw(drawing_in_front, 5, "draw mode")
+    window, ratio = d["window"], d["ratio"]
+    gx, gy, gw, gh = d["geometry"]
+
+    def at(x: float, y: float) -> tuple[int, int]:
+        return round((gx + x) * ratio), round((gy + y) * ratio)
+
+    must_be_front(window, "draw mode")
+    winkeys.combo(ord("W"))
+    winkeys.combo(ord("P"))
+    d = wait_draw(lambda s: s["page"] == "white" and s["tool"] == "pen", 3, "the white board and the pen")
+    before = d["sizes"]["line"]
+    wheel_at(*at(gw / 2, gh / 2), 1, window)
+    d = command("draw_state")
+    check("one turn of the real mouse wheel makes the pen thicker, and the size shows next to the mouse",
+          d["sizes"]["line"] >= before + 1 and d["size_tip"] == str(round(d["sizes"]["line"])),
+          f"{before} -> {d['sizes']['line']}, shown: {d['size_tip']!r}")
+    middle = d["sizes"]["line"]
+    wheel_at(*at(gw / 2, gh / 2), -2, window)
+    d = command("draw_state")
+    check("... and thinner the other way", d["sizes"]["line"] < middle, f"{middle} -> {d['sizes']['line']}")
+    before = d["sizes"]["line"]
+    bx, by, bw, bh = d["bar_buttons"]["pen"]
+    wheel_at(*at(bx + bw / 2, by + bh / 2), 3, d["bar_window"])
+    d = command("draw_state")
+    check("the wheel over the bar's pen button does it too", d["sizes"]["line"] >= before + 3 and d["size_tip"] != "",
+          f"{before} -> {d['sizes']['line']}, shown: {d['size_tip']!r}")
+    must_be_front(window, "draw mode")
+    y = gh * 0.3
+    mouse_drag([at(gw * 0.2 + i * 20, y) for i in range(15)])
+    d = command("draw_state")
+    check("a line drawn now is that thick", d["widths"] == [d["sizes"]["line"]], f"{d['widths']} {d['sizes']['line']}")
+
+    click_bar("colour-red")
+    click_bar("text")
+    d = wait_draw(lambda s: s["tool"] == "text" and s["colour"] == "red", 3, "the text tool")
+    must_be_front(window, "draw mode")
+    x, y = gw * 0.3, gh * 0.5
+    mouse_drag([at(x, y)])
+    d = wait_draw(lambda s: s["writing"] is not None, 3, "the place to type")
+    check("the text button and a click on the board: a text can be typed there", d["writing"]["keys"]
+          and d["writing"]["rect"][0] <= x <= d["writing"]["rect"][0] + 40, str(d["writing"]))
+    must_be_front(window, "draw mode")
+    type_text("Press 4 here")
+    d = wait_draw(lambda s: s["writing"] and s["writing"]["text"] == "Press 4 here", 3, "the typed text")
+    check("real typing goes into it (P and 4 don't pick a tool or a colour)", (d["tool"], d["colour"]) == ("text", "red"),
+          f"{d['tool']} {d['colour']}")
+    size = d["writing"]["size"]
+    tx, ty, tw, th = d["writing"]["rect"]
+    wheel_at(*at(tx + tw / 2, ty + th / 2), 3, window)
+    d = command("draw_state")
+    check("the real wheel makes the text bigger while typing", d["writing"]["size"] >= size + 3
+          and d["writing"]["rect"][2] > tw, f"{size} -> {d['writing']['size']}")
+    click_bar("colour-blue")
+    winkeys.combo(VK_RETURN)
+    type_text("قوي گۆشى")
+    d = wait_draw(lambda s: s["writing"] and s["writing"]["text"].endswith("گۆشى"), 3, "the Uyghur line")
+    check("a colour of the bar colours it, the keys stay in the text; Enter and Uyghur work",
+          d["writing"]["text"] == "Press 4 here\nقوي گۆشى" and d["writing"]["colour"] == "#0a84ff", str(d["writing"]))
+    command(f"draw_grab {OUT / 'text-typing.png'}")
+    must_be_front(window, "draw mode")
+    winkeys.combo(VK_ESCAPE)
+    d = wait_draw(lambda s: s["writing"] is None, 3, "Esc to finish the text")
+    check("Esc finishes the text, and draw mode stays", d["open"] and d["items"]["white"] == ["pen", "text"],
+          str(d["items"]["white"]))
+    command(f"draw_grab {OUT / 'text-done.png'}")
+    tx, ty, tw, th = d["texts"][0][1]
+    must_be_front(window, "draw mode")
+    mouse_drag([at(tx + tw / 2 + i * 10, ty + 15 + i * 8) for i in range(11)])
+    d = command("draw_state")
+    moved = d["texts"][0][1]
+    check("dragging the text with the real mouse moves it", abs(moved[0] - tx - 100) <= 2 and abs(moved[1] - ty - 80) <= 2
+          and d["writing"] is None, f"{[tx, ty]} -> {moved[:2]}")
+    must_be_front(window, "draw mode")
+    mouse_drag([at(moved[0] + 30, moved[1] + 20)])
+    d = wait_draw(lambda s: s["writing"] is not None, 3, "the text to open again")
+    check("a click on it opens it again", d["writing"]["text"].startswith("Press 4 here") and d["writing"]["keys"])
+    winkeys.combo(VK_ESCAPE)
+    wait_draw(lambda s: s["writing"] is None, 3, "Esc to finish the text")
+    must_be_front(window, "draw mode")
+    winkeys.combo(VK_ESCAPE)
+    d = wait_draw(lambda s: not s["open"], 3, "Esc to end draw mode")
+    check("the next Esc ends draw mode", not d["open"])
+    time.sleep(0.3)
 
 
 def check_mouse_mode(pad: int) -> None:
@@ -1392,6 +1512,11 @@ def main() -> int:
         state = wait_for(in_front, 15, "the window to open in front")
         check("a normal start opens the window in front", True, f"{time.time() - started:.1f} s")
         check("the test shortcuts work", state["hotkey_ok"] is True and state["draw_hotkey_ok"] is True)
+        if ONLY == "text":
+            command("hide")
+            wait_for(lambda s: not s["visible"], 3, "ET-Notes to hide")
+            check_wheel_and_text()
+            raise Done
         formats = (command("image_formats") or {}).get("formats", [])
         check("pasted pictures can be PNG, JPEG, GIF, WebP and BMP",
               all(f in formats for f in ("png", "jpeg", "gif", "webp", "bmp")), ", ".join(formats))
@@ -1538,6 +1663,7 @@ def main() -> int:
 
         # 5. Draw mode, with the real mouse and keyboard; its mouse and house buttons over Notepad
         check_draw_mode()
+        check_wheel_and_text()
         check_mouse_mode(pad)
         check_recording(pad)
         trashed = check_quick_view(real_running)
@@ -1568,6 +1694,8 @@ def main() -> int:
               p["workspace"] == "Editing" and p["workspaces"] == ["Editing"]
               and p["panels"]["clips"]["tabs"] == ["panel-notes"] and not p["panels"]["codes"]["open"],
               f"{p['workspace']} {p['workspaces']} {p['panels']['clips']['tabs']}")
+    except Done:
+        pass
     except Stop as problem:
         check("test run", False, str(problem))
     finally:

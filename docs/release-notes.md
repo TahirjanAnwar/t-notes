@@ -1,8 +1,12 @@
-What's new in 1.7.0:
-- T-Notes is now called ET-Notes. Your notes, codes, settings and layouts stay as they are
-- ET-Notes for Mac: download the .dmg for your Mac below (Apple Silicon or Intel)
-- On a Mac, ⌘⌥N opens ET-Notes and ⌘⌥D starts draw mode; ET-Notes lives in the menu bar
-- New pictures and videos go in Pictures\ET-Notes and Videos\ET-Notes; Quick view still shows the older ones
+What's new in 1.8.0:
+- Text boxes in draw mode: click the new T button (or press T), click anywhere on the screen, and type. Uyghur and Arabic too
+- The mouse wheel now clearly changes the pen's size: every turn counts, and the new size shows next to the mouse
+- The wheel also works over the bar, on the line you are drawing and on the text you are typing
+- Tasks carried over from earlier days get a colour by how long they have waited: blue, yellow, orange, red
+- New versions install by themselves when ET-Notes starts
+- The first start speaks your computer's language, if it is Uyghur, Arabic, Turkish, Dutch or English
+
+**Text boxes:** press **Ctrl+Alt+D** (on a Mac **⌘⌥D**), then **T**. Click where you want to write, and type. The mouse wheel makes the text bigger or smaller, and a colour of the bar colours it. **Esc**, or a click beside it, finishes it. Click a text to change it, drag it to move it.
 
 **Downloads** (no Python needed):
 
@@ -11,8 +15,8 @@ What's new in 1.7.0:
 - Mac with Intel, macOS 10.15 Catalina and newer: `ET-Notes-mac-Intel.dmg`
 - `T-Notes.exe` is the same Windows file under the old name: the Update button of T-Notes 1.1.0 to 1.6.0 uses it.
 
-**You have T-Notes 1.1.0 or newer on Windows?** It shows a blue **Update** button by itself (or use ⋯ menu → **Check for updates**). Click it, then **Install update**. It becomes ET-Notes and keeps everything.
+**You have ET-Notes or T-Notes 1.1.0 or newer on Windows?** It shows a blue **Update** button by itself (or use ⋯ menu → **Check for updates**). Click it, then **Install update**. Everything you wrote stays.
 
-**On a Mac:** open the `.dmg` and drag **ET-Notes** onto **Applications**. The first time, macOS says it can't check the app, because ET-Notes isn't signed with a paid Apple account: on macOS 10.15 to 14, right-click **ET-Notes** in Applications, choose **Open**, then **Open**; on macOS 15 and newer, open ET-Notes once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Draw mode and recording need the **Screen Recording** permission: macOS asks the first time (System Settings → Privacy & Security → Screen Recording); switch ET-Notes on, then quit ET-Notes and open it again. All of it is in the [README](https://github.com/TahirjanAnwar/t-notes#on-a-mac).
+**On a Mac:** open the `.dmg` and drag **ET-Notes** onto **Applications**, in place of the old one. The first time, macOS says it can't check the app, because ET-Notes isn't signed with a paid Apple account: see [On a Mac](https://github.com/TahirjanAnwar/t-notes#on-a-mac).
 
 **New on Windows? Download `ET-Notes.exe` below** and double-click it. The first time, Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**. Windows says this about programs that aren't signed with a paid certificate.

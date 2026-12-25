@@ -61,10 +61,15 @@ The screen holds still and you draw on it. **Esc** ends it.
 
 ![Draw mode](docs/screenshot-draw.png)
 
-- **Tools**: pen, highlighter, laser pen (its line fades away), arrow, box, circle, eraser, and move for pictures.
+- **Tools**: pen, highlighter, laser pen (its line fades away), arrow, box, circle, text box, eraser, and move for
+  pictures and texts.
   Shift keeps an arrow level (or at 45°), a box square and a circle round.
-- **Colours**: red, yellow, green, blue, white and black. The mouse wheel (or + and −) makes the line thicker or
-  thinner. Dragging with the right mouse button rubs out.
+- **Colours**: red, yellow, green, blue, white and black. Dragging with the right mouse button rubs out.
+- **Size**: the mouse wheel (or + and −) makes the pen, the highlighter, the shapes, the text or the eraser bigger or
+  smaller, and shows the new size next to the mouse. It works over the bar too, and on the line you are drawing.
+- **Text**: click the **T** button (or press T), click where you want to write, and type. The wheel changes the size and
+  a colour of the bar the colour. **Esc**, or a click beside it, finishes the text. Click a text to change it, drag it to
+  move it. Drag a box first to get lines of that width. Uyghur and Arabic are written from the right.
 - **Boards**: W shows an empty white board, K a black one; the same key goes back to the screen.
   Each one keeps its own drawing until draw mode ends.
 - **Pictures**: Ctrl+V pastes a screenshot (Win+Shift+S) or a copied picture. You can also drag picture files in.
@@ -97,12 +102,13 @@ The screen holds still and you draw on it. **Esc** ends it.
 
 | Key | | Key | |
 |---|---|---|---|
-| P | pen | M | move pictures |
+| P | pen | M | move pictures and texts |
 | H | highlighter | S | area: copy or save only one part |
 | L | laser pen | 1 to 6 | colours |
 | A | arrow | W / K | white / black board |
 | R | box | Ctrl+C / Ctrl+S | copy / save as a picture |
-| C | circle | Delete | remove the chosen picture |
+| C | circle | Delete | remove the chosen picture or text |
+| T | text box | wheel, + / − | bigger or smaller |
 | E | eraser | Esc | end draw mode (also the ✕ button) |
 
 Draw mode is a window over the whole screen, so people see your drawing when you share your whole screen in Zoom,
@@ -217,10 +223,10 @@ Checks:
 ```
 
 - `check_store.py`: the data part (tasks, notes, codes, clipboard, Quick view's list, PIN lock)
-- `check_draw.py`: draw mode on a made-up screen: every tool, undo, the boards, pasting, moving and resizing
-  pictures, copy and save (PNG, JPG, the smaller one), the area for one part, the mouse and house buttons,
-  recording a video and a GIF (from made-up frames), the keys, the speed with many lines, and its texts in all five
-  languages
+- `check_draw.py`: draw mode on a made-up screen: every tool, the wheel's sizes, text boxes, undo, the boards, pasting,
+  moving and resizing pictures, copy and save (PNG, JPG, the smaller one), the area for one part, the mouse and house
+  buttons, recording a video and a GIF (from made-up frames), the keys, the speed with many lines, and its texts in
+  all five languages. `--part` runs one of its four parts, so they can run at the same time
 - `check_app.py`: the real window with real keystrokes and mouse (draw mode too, and its mouse button over Notepad;
   recording a GIF of the white board and a video inside the test's own Notepad; the note's text size; Quick view's
   buttons and the Recycle Bin; moving panels, panel windows and workspaces), in a test copy with its own data. With

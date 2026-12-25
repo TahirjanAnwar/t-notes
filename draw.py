@@ -4,10 +4,14 @@ ET-Notes opens it with Ctrl+Alt+D, the pen button or the menu. It covers the scr
 that screen, so a line never clicks anything underneath, and the drawing shows in screen sharing (Zoom, Teams, Meet)
 and in recordings like any other window.
   - pens in six colours, a highlighter, a laser pointer whose line fades away, arrows, boxes, circles, an eraser
-    (also: drag with the right mouse button); the mouse wheel makes lines thicker or thinner
+    (also: drag with the right mouse button); the mouse wheel, also over the bar, makes them thicker or thinner, and
+    the new size shows next to the mouse
+  - text boxes (T): click anywhere and type, or drag a box for lines of that width. The wheel changes the text's size,
+    a colour its colour; a click on a text changes it again, dragging moves it. Esc or a click beside it finishes it
   - W and K switch to a white or black board and back; each keeps its own drawing until draw mode ends
   - Ctrl+V pastes a picture (a screenshot made with Win+Shift+S, a copied picture, copied picture files), and picture
-    files can be dragged in. The move tool moves them, a corner resizes them, Delete removes the chosen one.
+    files can be dragged in. The move tool moves pictures and texts, a corner resizes them, Delete removes the chosen
+    one.
   - Ctrl+C copies the page as one picture, Ctrl+S saves it: as a PNG, a JPG, or whichever of the two is smaller
     (right-click a save button to choose; pictures.py). Both also land in ET-Notes' Quick view. Ctrl+Z undoes; Esc
     ends draw mode
@@ -35,13 +39,16 @@ import functools
 import math
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, QSizeF, QTimer, Qt, Signal
 from PySide6.QtGui import (QActionGroup, QColor, QCursor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication,
                            QIcon, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QPolygonF,
-                           QRadialGradient, QRegion)
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QToolTip, QWidget
+                           QRadialGradient, QRegion, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
+                           QTextDocument, QTextOption)
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QMenu, QTextEdit, QToolButton, QToolTip,
+                               QWidget)
 
 import icons
 import pictures
@@ -51,12 +58,17 @@ IS_WINDOWS, IS_MAC = sys.platform == "win32", sys.platform == "darwin"
 
 COLOURS = {"red": "#ff3b30", "yellow": "#ffcc00", "green": "#34c759", "blue": "#0a84ff", "white": "#ffffff",
            "black": "#16171c"}                                    # keys 1 to 6
-TOOLS = {"pen": "P", "marker": "H", "laser": "L", "arrow": "A", "box": "R", "circle": "C", "eraser": "E",
-         "move": "M", "crop": "S"}                                # the key of each tool; crop is the area tool
+TOOLS = {"pen": "P", "marker": "H", "laser": "L", "arrow": "A", "box": "R", "circle": "C", "text": "T",
+         "eraser": "E", "move": "M", "crop": "S"}                 # the key of each tool; crop is the area tool
 SHAPES = ("arrow", "box", "circle")
 REMEMBERED_TOOLS = ("pen", "marker", "laser", "arrow", "box", "circle")   # the next draw mode starts with these
 BOARDS = {"white": "#ffffff", "black": "#1b1c22"}                 # the black board in ET-Notes' own dark colour
-SIZES = {"line": (4.0, 1.5, 40.0), "marker": (24.0, 8.0, 90.0), "eraser": (32.0, 10.0, 160.0)}   # start, min, max
+SIZES = {"line": (4.0, 1.0, 60.0), "marker": (24.0, 8.0, 90.0), "text": (28.0, 10.0, 200.0),
+         "eraser": (32.0, 10.0, 160.0)}                           # start, min, max (a text: how high its letters are)
+SIZE_STEPS = {"text": 1.1}        # how much one turn of the mouse wheel changes a size (the others: 1.2), at least by 1
+SIZE_TIP_MS = 1100                # how long the size shows next to the mouse after the wheel's last turn
+TEXT_MARGIN = 6                   # around a text, inside its frame
+TEXT_ROOM = 160                   # a text started next to the edge of the screen still gets lines this wide
 MARKER_ALPHA = 0.5
 LASER_FADE = 0.9                  # seconds a laser line stays
 UNDO_LIMIT = 200
@@ -149,6 +161,13 @@ def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
         font.setWeight(QFont.Weight.Bold)
         p.setFont(font)
         p.drawText(box, Qt.AlignmentFlag.AlignCenter, "GIF")
+    elif name == "text":                         # a T in a frame
+        p.setPen(QPen(QColor(colour), 1.2 * s))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(1.8 * s, 2.8 * s, 16.4 * s, 14.4 * s), 2 * s, 2 * s)
+        p.setPen(QPen(QColor(colour), 1.7 * s, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(6.4 * s, 6.7 * s), QPointF(13.6 * s, 6.7 * s))
+        p.drawLine(QPointF(10 * s, 6.7 * s), QPointF(10 * s, 13.6 * s))
     elif name.startswith("board-"):
         p.setPen(QPen(QColor("#8a8d99"), max(1.0, 0.9 * s)))
         p.setBrush(QColor("#000000" if name == "board-black" else "#ffffff"))
@@ -198,7 +217,7 @@ def tool_icon(name: str) -> QIcon:
 
 
 def cursor_pixmap(diameter: float, ratio: float) -> tuple[QPixmap, float]:
-    size = math.ceil(max(6.0, min(120.0, diameter)) + 6)
+    size = math.ceil(max(8.0, min(120.0, diameter)) + 8)
     pixmap = QPixmap(round(size * ratio), round(size * ratio))
     pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -206,15 +225,19 @@ def cursor_pixmap(diameter: float, ratio: float) -> tuple[QPixmap, float]:
 
 
 def dot_cursor(diameter: float, colour: QColor, ratio: float) -> QCursor:
-    """The pen's tip: a dot as big as the line, with a light and a dark edge so it shows on any background."""
+    """The pen's tip: a dot exactly as big as the line, so every turn of the wheel shows, in a dark and a light ring so
+    it is found on any background. Around a thin line's small dot the ring stays big enough to see."""
     pixmap, centre = cursor_pixmap(diameter, ratio)
-    radius = max(6.0, min(120.0, diameter)) / 2
+    radius = max(1.0, min(120.0, diameter)) / 2
+    ring = max(4.5, radius + 0.5)
     p = QPainter(pixmap)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(QPen(QColor(255, 255, 255, 220), 1.0))
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawEllipse(QPointF(centre, centre), radius + 1.5, radius + 1.5)
+    p.setPen(QPen(QColor(255, 255, 255, 220), 1.0))
+    p.drawEllipse(QPointF(centre, centre), ring + 1.0, ring + 1.0)
     p.setPen(QPen(QColor(0, 0, 0, 170), 1.0))
+    p.drawEllipse(QPointF(centre, centre), ring, ring)
+    p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(colour)
     p.drawEllipse(QPointF(centre, centre), radius, radius)
     p.end()
@@ -336,6 +359,12 @@ class Stroke:
     def paint(self, p: QPainter) -> None:
         paint_line(p, self.kind, self.colour, self.width, self.path, self.head)
 
+    def state(self) -> None:
+        """What of it can change, for undo: a finished line never does."""
+
+    def restore(self, state) -> None:
+        pass
+
     def touches(self, point: QPointF, radius: float) -> bool:
         """True when the eraser, a circle around point, touches this line."""
         if not self.bounds.adjusted(-radius, -radius, radius, radius).contains(point):
@@ -355,12 +384,193 @@ class Stroke:
 class Picture:
     """A pasted picture: the image and where it is on the screen (in screen points)."""
     __slots__ = ("image", "rect")
+    kind = "picture"
 
     def __init__(self, image: QImage, rect: QRectF):
         self.image, self.rect = image, QRectF(rect)
 
     def paint(self, p: QPainter) -> None:
         p.drawImage(self.rect, self.image)
+
+    def state(self) -> QRectF:
+        return QRectF(self.rect)
+
+    def restore(self, state: QRectF) -> None:
+        self.rect = QRectF(state)
+
+    def move_to(self, corner: QPointF) -> None:
+        self.rect.moveTo(corner)
+
+    def resize_from(self, state: QRectF, scale: float) -> None:
+        """As big as scale times what it was at state (its place comes after, with move_to)."""
+        self.rect.setSize(QSizeF(state.width() * scale, state.height() * scale))
+
+
+def reads_rtl(text: str) -> bool | None:
+    """Does the text run from the right (Uyghur, Arabic)? None while it has no letter that says so."""
+    for ch in text:
+        kind = unicodedata.bidirectional(ch)
+        if kind in ("R", "AL"):
+            return True
+        if kind == "L":
+            return False
+    return None
+
+
+def other_parts(line: str) -> list[tuple[int, int]]:
+    """The parts of a line (start, length) that aren't Uyghur or Arabic. Digits, spaces and marks go with the letters
+    before them, at the start of the line with the first letters. Counted as Qt counts: an emoji is two long."""
+    parts, start, place, rtl = [], 0, 0, reads_rtl(line)
+    for ch in line:
+        kind = reads_rtl(ch)
+        if kind is not None and kind != rtl:
+            if rtl is False:
+                parts.append((start, place - start))
+            start, rtl = place, kind
+        place += 2 if ord(ch) > 0xFFFF else 1
+    if rtl is False:
+        parts.append((start, place - start))
+    return parts
+
+
+class TextBox:
+    """Typed text: the words, the colour, how high the letters are, and where the text starts: at its left end, or at
+    its right end when it runs from the right. It is as wide as its longest line, up to the edge of the screen; one
+    whose box was dragged keeps that width (wrap). font_for(text, size) gives the font, rtl is the direction until
+    there are letters. A thin edge around the letters keeps them readable on any picture (page: what it is written on).
+    It is laid out the same way while it is typed and afterwards, so nothing moves at the end."""
+    __slots__ = ("text", "colour", "size", "start", "wrap", "room", "rtl", "area", "font_for", "page", "rect", "doc",
+                 "edge")
+    kind = "text"
+
+    def __init__(self, font_for, page: "Page", area: QRectF, start: QPointF, colour: QColor, size: float,
+                 text: str = "", wrap: float | None = None, rtl: bool = False):
+        self.font_for, self.page, self.area = font_for, page, QRectF(area)
+        self.start, self.rtl = QPointF(start), rtl
+        self.colour, self.size, self.text, self.wrap = QColor(colour), size, text, wrap
+        self.room: float | None = None             # how wide lines may get once it was moved (None: to the edge)
+        self.layout()
+
+    def from_right(self) -> bool:
+        rtl = reads_rtl(self.text)
+        return self.rtl if rtl is None else rtl
+
+    def _room(self) -> float:
+        if self.room is not None:
+            return self.room
+        edge = self.start.x() - self.area.left() if self.from_right() else self.area.right() - self.start.x()
+        return max(TEXT_ROOM, edge + TEXT_MARGIN)
+
+    def layout(self) -> None:
+        """The lines, and the rect they take with the margin around them: never off the screen."""
+        font, plain = self.font_for(self.text, self.size), self.font_for("", self.size)
+        doc = self.doc = text_document(font)
+        self.edge = text_document(font)
+        around = edge_colour(self.colour, self.page.background)
+        for lines, colour in ((doc, self.colour), (self.edge, around)):
+            lines.setPlainText(self.text)
+            cursor, look = QTextCursor(lines), QTextCharFormat()
+            cursor.select(QTextCursor.SelectionType.Document)
+            look.setForeground(colour)
+            if lines is self.edge:
+                look.setTextOutline(QPen(colour, max(2.5, min(9.0, self.size * 0.14)), Qt.PenStyle.SolidLine,
+                                         Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            cursor.mergeCharFormat(look)
+            if plain.family() == font.family():
+                continue
+            look = QTextCharFormat()                   # English words in a Uyghur text: in the normal font
+            look.setFont(plain)
+            block = lines.begin()
+            while block.isValid():
+                for start, length in other_parts(block.text()):
+                    cursor.setPosition(block.position() + start)
+                    cursor.setPosition(block.position() + start + length, QTextCursor.MoveMode.KeepAnchor)
+                    cursor.mergeCharFormat(look)
+                block = block.next()
+        width = self.wrap
+        if width is None:
+            doc.setTextWidth(-1)
+            width = min(self._room(), max(math.ceil(doc.idealWidth()) + 4.0, self.size * 1.5 + 2 * TEXT_MARGIN))
+        width = float(round(width))
+        doc.setTextWidth(width)
+        self.edge.setTextWidth(width)
+        height = math.ceil(doc.size().height())
+        x = self.start.x() - TEXT_MARGIN
+        if self.wrap is None and self.from_right():
+            x = self.start.x() + TEXT_MARGIN - width
+        x = max(self.area.left(), min(x, self.area.right() - width))
+        y = max(self.area.top(), min(self.start.y() - TEXT_MARGIN, self.area.bottom() - height))
+        self.rect = QRectF(round(x), round(y), width, height)      # whole points, as the editor's place is
+
+    def paint(self, p: QPainter) -> None:
+        self.paint_edge(p)
+        p.save()
+        p.translate(self.rect.topLeft())
+        self.doc.drawContents(p)
+        p.restore()
+
+    def paint_edge(self, p: QPainter) -> None:
+        """The edge around the letters, which goes under them (also under the editor's while they are typed)."""
+        p.save()
+        p.translate(self.rect.topLeft())
+        self.edge.drawContents(p)
+        p.restore()
+
+    def state(self) -> tuple:
+        return self.text, QColor(self.colour), self.size, QPointF(self.start), self.wrap, self.room
+
+    def restore(self, state: tuple) -> None:
+        text, colour, size, start, self.wrap, self.room = state
+        self.text, self.colour, self.size, self.start = text, QColor(colour), size, QPointF(start)
+        self.layout()
+
+    def move_to(self, corner: QPointF) -> None:
+        """Its top left corner there. The lines stay as they are, also next to the edge of the screen."""
+        self.room = self._room()
+        from_right = self.wrap is None and self.from_right()
+        self.start = QPointF(corner.x() + (self.rect.width() - TEXT_MARGIN if from_right else TEXT_MARGIN),
+                             corner.y() + TEXT_MARGIN)
+        self.layout()
+
+    def resize_from(self, state: tuple, scale: float) -> None:
+        """Letters (and lines) scale times as big as they were at state."""
+        self.restore(state)
+        self.room = self._room()
+        size = max(SIZES["text"][1], min(SIZES["text"][2] * 2, self.size * scale))
+        scale, self.size = size / self.size, size
+        self.wrap = self.wrap * scale if self.wrap is not None else None
+        self.room *= scale
+        self.layout()
+
+    def touches(self, point: QPointF, radius: float) -> bool:
+        """True when the eraser, a circle around point, touches this text."""
+        r = self.rect.adjusted(TEXT_MARGIN, TEXT_MARGIN, -TEXT_MARGIN, -TEXT_MARGIN)
+        dx = max(r.left() - point.x(), 0.0, point.x() - r.right())
+        dy = max(r.top() - point.y(), 0.0, point.y() - r.bottom())
+        return dx * dx + dy * dy <= radius * radius
+
+
+def edge_colour(colour: QColor, background) -> QColor:
+    """The edge of a text's letters: light around dark letters and dark around light ones. On a board it has the board's
+    own colour, so it only shows where the text is over a pasted picture."""
+    if isinstance(background, QColor):
+        return QColor(background)
+    light = colour.red() * 0.299 + colour.green() * 0.587 + colour.blue() * 0.114
+    return QColor("#16171c" if light > 170 else WHITE)
+
+
+def text_document(font: QFont, doc: QTextDocument | None = None) -> QTextDocument:
+    """How every text box is laid out, while it is typed (the editor's own document) and afterwards: each paragraph on
+    its own side (Uyghur right, English left), and the same line breaks at every zoom of the screen."""
+    doc = doc if doc is not None else QTextDocument()
+    doc.setDocumentMargin(TEXT_MARGIN)
+    doc.setUseDesignMetrics(True)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    option.setTextDirection(Qt.LayoutDirection.LayoutDirectionAuto)
+    doc.setDefaultTextOption(option)
+    doc.setDefaultFont(font)
+    return doc
 
 
 class Page:
@@ -369,18 +579,17 @@ class Page:
     def __init__(self, name: str, background: QImage | QColor):
         self.name = name
         self.background = background
-        self.items: list[Stroke | Picture] = []
+        self.items: list[Stroke | Picture | TextBox] = []
         self.undo: list[list] = []
         self.redo: list[list] = []
 
     def snapshot(self) -> list:
-        return [(item, QRectF(item.rect) if isinstance(item, Picture) else None) for item in self.items]
+        return [(item, item.state()) for item in self.items]
 
     def restore(self, snapshot: list) -> None:
         self.items = [item for item, _ in snapshot]
-        for item, rect in snapshot:
-            if rect is not None:
-                item.rect = QRectF(rect)
+        for item, state in snapshot:
+            item.restore(state)
 
     def remember(self) -> None:
         """Called before every change, so Ctrl+Z can bring the page back."""
@@ -458,6 +667,7 @@ class Toolbar(QFrame):
                            "QFrame#drawLine { background: #3a3b45; border: none; }"
                            "QToolButton[recording=\"true\"] { color: #ff6b61; font-weight: 600;"
                            " padding: 3px 8px 3px 6px; }")
+        self.side = 34 if canvas.area.width() >= 1160 else 28      # its buttons are smaller on a small screen
         self.rec_state = ("", "", False, "")       # what the record buttons show: kind, time (or 3, 2, 1),
         #                                            saving, and draw mode's recording() then
         self.setCursor(Qt.CursorShape.SizeAllCursor)          # everything between the buttons moves the bar
@@ -519,7 +729,7 @@ class Toolbar(QFrame):
         font.setWeight(QFont.Weight.DemiBold)
         for button in (self.record, self.gif):
             button.setFont(font)
-        self.timer_width = 34 + round(QFontMetricsF(font).horizontalAdvance("00:00")) + 16
+        self.timer_width = self.side + round(QFontMetricsF(font).horizontalAdvance("00:00")) + 16
         self._line(row)
         self.close_button = self._button("close", row=row)
         self.close_button.clicked.connect(canvas.finish)
@@ -531,8 +741,8 @@ class Toolbar(QFrame):
     def _button(self, name: str, checkable: bool = False, row: QHBoxLayout | None = None) -> QToolButton:
         button = QToolButton(self)
         button.setIcon(tool_icon(name))
-        button.setIconSize(QSize(20, 20))
-        button.setFixedSize(34, 34)
+        button.setIconSize(QSize(20, 20) if self.side == 34 else QSize(17, 17))
+        button.setFixedSize(self.side, self.side)
         button.setAutoRaise(True)
         button.setCheckable(checkable)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)           # the keys stay with the drawing
@@ -545,9 +755,10 @@ class Toolbar(QFrame):
         line = QFrame(self)
         line.setObjectName("drawLine")
         line.setFixedSize(1, 22)
-        row.addSpacing(5)
+        gap = 5 if self.side == 34 else 1
+        row.addSpacing(gap)
         row.addWidget(line)
-        row.addSpacing(5)
+        row.addSpacing(gap)
 
     @staticmethod
     def _grip_pixmap() -> QPixmap:
@@ -568,7 +779,8 @@ class Toolbar(QFrame):
         for number, (name, button) in enumerate(self.colours.items(), 1):
             button.setToolTip(f"{t('draw_' + name)}  ({number})")
         for name, button in self.tools.items():
-            button.setToolTip(f"{t('draw_' + name)}  ({TOOLS[name]})")
+            wheel = "" if name in ("laser", "move", "crop") else f"\n{t('draw_wheel')}"
+            button.setToolTip(f"{t('draw_' + name)}  ({TOOLS[name]}){wheel}")
         tips = [(self.undo, "draw_undo", "Ctrl+Z"), (self.clear, "draw_clear", "Delete"),
                 (self.boards["white"], "draw_white_board", "W"), (self.boards["black"], "draw_black_board", "K"),
                 (self.paste, "draw_paste", "Ctrl+V"), (self.copy, "draw_copy", "Ctrl+C"),
@@ -606,7 +818,7 @@ class Toolbar(QFrame):
             button.setText(text if active else "")
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon if active
                                       else Qt.ToolButtonStyle.ToolButtonIconOnly)
-            button.setFixedSize(self.timer_width if active else 34, 34)
+            button.setFixedSize(self.timer_width if active else self.side, self.side)
             button.setEnabled(not kind or (active and not busy))
             if button.property("recording") != active:
                 button.setProperty("recording", active)
@@ -671,6 +883,10 @@ class Toolbar(QFrame):
 
     def mouseReleaseEvent(self, event):
         self._grab = None
+
+    def wheelEvent(self, event):
+        """The wheel works over the bar too: click a pen and turn it right there."""
+        self.canvas.wheelEvent(event)
 
 
 class CropBar(QFrame):
@@ -839,6 +1055,186 @@ class Countdown(QWidget):
         p.end()
 
 
+class SizeTip(QWidget):
+    """How big the pen is now, next to the mouse while the wheel turns: a dot as big as the line (a ring for the eraser,
+    a letter for text) and the number. Clicks go through it, and it goes away by itself."""
+    LARGEST = 64                                   # a bigger dot isn't drawn bigger: the mouse shows it, and the number
+
+    def __init__(self, canvas: "DrawWindow"):
+        super().__init__(canvas, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setWindowTitle("ET-Notes - size")
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.kind, self.value, self.colour = "line", 0.0, QColor(WHITE)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(SIZE_TIP_MS)
+        self._timer.timeout.connect(self.hide)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        on_top_everywhere(self, top=True)
+
+    def text(self) -> str:
+        return str(round(self.value))
+
+    def show_size(self, kind: str, value: float, colour: QColor, mouse: QPoint, screen: QRect) -> None:
+        """Beside the mouse (desktop points), above it, or below it where there is no room; never off the screen."""
+        self.kind, self.value, self.colour = kind, value, QColor(colour)
+        dot = max(18, min(self.LARGEST, math.ceil(value)))
+        self.setFixedSize(dot + 58, dot + 16)
+        away = 16 + min(60, math.ceil(value / 2))
+        x, y = mouse.x() + away, mouse.y() - away - self.height()
+        if x + self.width() > screen.right():
+            x = mouse.x() - away - self.width()
+        if y < screen.top():
+            y = mouse.y() + away
+        self.move(max(screen.left(), min(x, screen.right() - self.width())),
+                  max(screen.top(), min(y, screen.bottom() - self.height())))
+        self.show()
+        self.raise_()
+        self.update()
+        self._timer.start()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor("#3a3b45"), 1))
+        p.setBrush(QColor(27, 28, 34, 240))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
+        side = self.height() - 16
+        middle, size = QPointF(8 + side / 2, self.height() / 2), min(float(self.LARGEST), self.value)
+        font = ui_font()
+        font.setWeight(QFont.Weight.DemiBold)
+        if self.kind == "text":
+            font.setPixelSize(max(8, round(size * 0.9)))
+            p.setFont(font)
+            p.setPen(self.colour)
+            p.drawText(QRectF(8, 0, side, self.height()), Qt.AlignmentFlag.AlignCenter, "A")
+        else:
+            p.setPen(QPen(QColor(255, 255, 255, 150), 1) if self.kind != "marker" else Qt.PenStyle.NoPen)
+            p.setBrush(Qt.BrushStyle.NoBrush if self.kind == "eraser" else self.colour)
+            p.drawEllipse(middle, size / 2, size / 2)
+        font.setPixelSize(15)
+        p.setFont(font)
+        p.setPen(QColor(WHITE))
+        p.drawText(QRectF(8 + side, 0, self.width() - side - 10, self.height()), Qt.AlignmentFlag.AlignCenter,
+                   self.text())
+        p.end()
+
+
+class OtherLetters(QSyntaxHighlighter):
+    """While a Uyghur text is typed: English words in it have the normal font, as in the finished text."""
+
+    def __init__(self, document: QTextDocument):
+        super().__init__(document)
+        self.name, self.look = "", QTextCharFormat()
+
+    def use(self, font: QFont | None) -> None:
+        name = font.toString() if font is not None else ""
+        if name != self.name:
+            self.name, self.look = name, QTextCharFormat()
+            if font is not None:
+                self.look.setFont(font)
+            self.rehighlight()
+
+    def highlightBlock(self, text: str) -> None:
+        if self.name:
+            for start, length in other_parts(text):
+                self.setFormat(start, length, self.look)
+
+
+class TextEditor(QTextEdit):
+    """Where a text box is typed: over the drawing, see-through, as big as its text, in a dashed frame. While it is
+    there every key is for the text, so P types a p. Esc, Ctrl+Enter or a click beside it finishes the text."""
+
+    def __init__(self, canvas: "DrawWindow"):
+        super().__init__(canvas)
+        self.canvas = canvas
+        self._showing = False                      # the text is being put in: that isn't typing
+        self._look = ""
+        self.setObjectName("textBox")
+        self.setAcceptRichText(False)
+        self.setAcceptDrops(False)                 # picture files can still be dropped on the drawing
+        self.setTabChangesFocus(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.setCursorWidth(2)
+        self.others = OtherLetters(self.document())
+        self.textChanged.connect(self._typed)
+        self.hide()
+
+    def begin(self, box: TextBox, click: QPoint | None = None) -> None:
+        """Types in box: a new one, or one that was finished before (the caret goes where it was clicked)."""
+        self._showing = True
+        self.setPlainText(box.text)
+        self.document().clearUndoRedoStacks()
+        self._showing = False
+        self.fit(box)
+        self.show()
+        self.raise_()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.moveCursor(QTextCursor.MoveOperation.End)
+        if click is not None:
+            self.setTextCursor(self.cursorForPosition(self.mapFromParent(click)))
+
+    def fit(self, box: TextBox) -> None:
+        """The same font, colour, place and line breaks as the finished text will have."""
+        colour = box.colour.name()
+        if colour != self._look:
+            self._look = colour
+            self.setStyleSheet(f"QTextEdit#textBox {{ background: transparent; color: {colour}; padding: 0px;"
+                               f" border: 1px dashed {BLUE}; border-radius: 0px; }}")
+        self._showing = True
+        font, plain = box.font_for(box.text, box.size), box.font_for("", box.size)
+        text_document(font, self.document())
+        self.others.use(plain if plain.family() != font.family() else None)
+        self._showing = False
+        self.setGeometry(box.rect.toAlignedRect().adjusted(-1, -1, 1, 1))      # the frame goes around the text
+        self.verticalScrollBar().setValue(0)
+        self.horizontalScrollBar().setValue(0)
+
+    def _typed(self) -> None:
+        if not self._showing:
+            self.canvas.text_typed(self.toPlainText())
+
+    def keyPressEvent(self, event):
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier) and not mods & Qt.KeyboardModifier.AltModifier  # (AltGr)
+        letter = key_letter(event) if ctrl else ""             # also with a Uyghur or Arabic keyboard
+        canvas, clipboard = self.canvas, QGuiApplication.clipboard().mimeData()
+        if event.key() == Qt.Key.Key_Escape or (ctrl and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            canvas.finish_text()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.textCursor().insertBlock()        # with Shift too: a finished text has only this kind of new line
+        elif letter == "S":
+            canvas.save()
+        elif letter == "C" and not self.textCursor().hasSelection():
+            canvas.copy()                          # nothing chosen in the text: the whole page, as always
+        elif letter == "V" and not (clipboard is not None and clipboard.hasText()):
+            canvas.paste()                         # a picture goes on the page, not in the text
+        elif letter in ("A", "C", "X", "V", "Z", "Y"):
+            {"A": self.selectAll, "C": self.copy, "X": self.cut, "V": self.paste, "Y": self.redo,
+             "Z": self.redo if mods & Qt.KeyboardModifier.ShiftModifier else self.undo}[letter]()
+        else:
+            super().keyPressEvent(event)
+        event.accept()                             # no key goes on to the drawing: there it would pick a tool
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()                         # (on the drawing the right button rubs out)
+            return
+        super().mousePressEvent(event)
+
+    def wheelEvent(self, event):
+        self.canvas.wheelEvent(event)
+
+
 # ---------------------------------------------------------------- the screen to draw on
 
 class DrawWindow(QWidget):
@@ -885,9 +1281,14 @@ class DrawWindow(QWidget):
         self.trail: list[tuple[QPointF | None, float]] = []     # the laser line: points and when they were made
         self._trail_rect = QRectF()
         self.laser_down = False
-        self.selected: Picture | None = None
-        self.hovered: Picture | None = None
-        self.drag: tuple | None = None             # moving or resizing a picture: kind, corner, start, rect
+        self.selected: Picture | TextBox | None = None
+        self.hovered: Picture | TextBox | None = None
+        self.drag: tuple | None = None             # moving or resizing a picture or a text: kind, corner, start,
+        #                                            its rect and its state then
+        self.writing: TextBox | None = None        # the text being typed (its words are in the editor)
+        self._written: tuple | None = None         # ... where it was on the page and how, when it is an old one
+        self.text_press: tuple | None = None       # a press with the text tool: the text there (or None), the point
+        self.text_frame: QRectF | None = None      # the box being dragged for a new text
         self._drag_saved = False
         self.saved: list[Path] = []
         self.type_menu: QMenu | None = None       # the picture type menu, while it is open
@@ -915,6 +1316,8 @@ class DrawWindow(QWidget):
         self.ink = InkWindow(self)
         self.crop_bar = CropBar(self)
         self.countdown = Countdown(self)
+        self.size_tip = SizeTip(self)
+        self.editor = TextEditor(self)
         self.recorder.changed.connect(self._recording_changed)
         self.toast = QLabel(self)
         self.toast.setObjectName("toast")
@@ -985,6 +1388,7 @@ class DrawWindow(QWidget):
             prefs["tool"] = self.tool
         prefs.update(colour=self.colour, **{kind: round(size, 1) for kind, size in self.sizes.items()})
         self.host.settings.set("draw", prefs)
+        self.size_tip.hide()
         self.ink.hide()
         self.bar.hide()
         self.hide()
@@ -995,6 +1399,7 @@ class DrawWindow(QWidget):
     def use_mouse(self, hint: bool = True) -> None:
         """Gives the normal mouse back, to click and type in other windows. The drawing of the screen stays over the
         real screen (it lets every click through) and the bar stays. The board's drawing waits for its board."""
+        self.finish_text()
         busy = self.current is not None or self.drag is not None or self.crop_drag is not None or self.erasing
         if self.mouse_mode or self._done or busy:
             self.bar.sync()                        # a click while a line is still being drawn changes nothing
@@ -1045,6 +1450,7 @@ class DrawWindow(QWidget):
         if self.recording() == "recording":        # the recording keeps its last picture meanwhile
             self.recorder.hold(wait_ms / 1000 + 0.35)
         self.ink.toast.hide()                      # the hint was for that time only
+        self.size_tip.hide()
         self.ink.hide()
         self.bar.hide()
         self._return_timer.start(wait_ms)
@@ -1121,6 +1527,14 @@ class DrawWindow(QWidget):
         if self.current is not None:
             kind, colour, width, points = self.current
             paint_line(p, kind, colour, width, *stroke_shape(kind, points, width))
+        if self.writing is not None:
+            self.writing.paint_edge(p)             # (the letters are the editor's, over this)
+        elif self.tool == "text":
+            frame = self.text_frame if self.text_frame is not None else self.hovered.rect if self.hovered else None
+            if frame is not None:                  # the box being dragged, or the text a click would change
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(BLUE), 1.2, Qt.PenStyle.DashLine))
+                p.drawRect(frame)
         if self.tool == "move":
             p.setBrush(Qt.BrushStyle.NoBrush)
             if self.hovered is not None and self.hovered is not self.selected:
@@ -1263,8 +1677,8 @@ class DrawWindow(QWidget):
 
     # ---- choices
     def size_kind(self) -> str | None:
-        return {"marker": "marker", "eraser": "eraser"}.get(self.tool, None if self.tool in ("laser", "move", "crop")
-                                                            else "line")
+        return {"marker": "marker", "eraser": "eraser", "text": "text", "laser": None, "move": None,
+                "crop": None}.get(self.tool, "line")
 
     def colour_value(self) -> QColor:
         return QColor(COLOURS[self.colour])
@@ -1275,6 +1689,7 @@ class DrawWindow(QWidget):
             return
         if name not in TOOLS or self.current is not None or self.drag is not None or self.crop_drag is not None:
             return
+        self.finish_text()
         self.tool = name
         if name != "move":
             self.selected = self.hovered = None
@@ -1283,6 +1698,8 @@ class DrawWindow(QWidget):
         self.update_cursor()
         if name == "crop" and self.crop is None:
             self.show_toast(self.host.t("draw_crop_hint"), 5000)
+        elif name == "text" and not any(isinstance(item, TextBox) for item in self.page.items):
+            self.show_toast(self.host.t("draw_text_hint"), 7000)
 
     def set_colour(self, name: str) -> None:
         if self.mouse_mode:
@@ -1291,18 +1708,44 @@ class DrawWindow(QWidget):
         if name not in COLOURS:
             return
         self.colour = name
+        if self.writing is not None:               # the text being typed takes it
+            self.writing.colour = self.colour_value()
+            self._show_writing()
         if self.tool in ("eraser", "move", "laser", "crop"):
             self.set_tool("pen")                   # choosing a colour means drawing
         self.bar.sync()
         self.update_cursor()
 
-    def change_size(self, steps: float) -> None:
+    def change_size(self, steps: float, mouse: QPoint | None = None) -> None:
+        """The mouse wheel (here or over the bar) and + / -: the pen, the highlighter, the shapes, the text or the
+        eraser get bigger or smaller, by at least one point per turn. The line being drawn or the text being typed
+        changes at once, and the new size shows next to the mouse."""
         kind = self.size_kind()
-        if kind is None or not steps:
+        if kind is None or not steps or self._done:
             return
         _, low, high = SIZES[kind]
-        self.sizes[kind] = min(high, max(low, self.sizes[kind] * 1.2 ** steps))
+        size = self.sizes[kind]
+        grown = size * SIZE_STEPS.get(kind, 1.2) ** steps
+        size = max(grown, size + steps) if steps > 0 else min(grown, size + steps)
+        if abs(steps) >= 1:
+            size = round(size)                     # whole numbers with a wheel; a touchpad's small steps add up
+        size = self.sizes[kind] = float(min(high, max(low, size)))
+        if self.current is not None:
+            line, colour, _, points = self.current
+            self.current = (line, colour, size, points)
+            self.update()
+        if self.writing is not None:
+            self.writing.size = size
+            self._show_writing()
         self.update_cursor()
+        if self.recording() not in ("countdown", "recording"):       # (it would be in the recording)
+            if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):     # the tests and the README pictures
+                self.size_tip.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            colour = self.colour_value()
+            if kind == "marker":
+                colour.setAlphaF(0.75)
+            self.size_tip.show_size(kind, size, colour, mouse if mouse is not None else QCursor.pos(),
+                                    self.geometry())
 
     def show_page(self, name: str) -> None:
         """W, K and the board buttons: the white or black board, and back to the screen with the same key."""
@@ -1313,6 +1756,7 @@ class DrawWindow(QWidget):
             name = "screen"
         if name not in self.pages or self.current is not None:
             return
+        self.finish_text()
         self.page = self.pages[name]
         self.selected = self.hovered = None
         self.drag = None
@@ -1335,6 +1779,8 @@ class DrawWindow(QWidget):
             self.setCursor(dot_cursor(self.sizes["marker" if self.tool == "marker" else "line"], colour, ratio))
         elif self.tool in SHAPES or self.tool == "crop":
             self.setCursor(Qt.CursorShape.CrossCursor)
+        elif self.tool == "text":
+            self.setCursor(Qt.CursorShape.IBeamCursor)
         elif self.tool == "eraser":
             self.setCursor(ring_cursor(self.sizes["eraser"], ratio))
         elif self.tool == "laser":
@@ -1350,6 +1796,7 @@ class DrawWindow(QWidget):
         self._step(self.page.redo, self.page.undo)
 
     def _step(self, source: list, target: list) -> None:
+        self.finish_text()                         # (a text just typed is what undo takes away)
         if not source or self.current is not None or self.drag is not None:
             return
         target.append(self.page.snapshot())
@@ -1360,6 +1807,7 @@ class DrawWindow(QWidget):
         self.rebuild()
 
     def clear(self) -> None:
+        self.finish_text()
         if not self.page.items:
             return
         self.page.remember()
@@ -1368,7 +1816,8 @@ class DrawWindow(QWidget):
         self.rebuild()
 
     def delete(self) -> None:
-        """Delete: the chosen picture, or everything on the page when no picture is chosen (Ctrl+Z brings it back)."""
+        """Delete: the chosen picture or text, or everything on the page when none is chosen (Ctrl+Z brings it
+        back)."""
         if self.selected is not None and self.selected in self.page.items:
             self.page.remember()
             self.page.items.remove(self.selected)
@@ -1377,11 +1826,136 @@ class DrawWindow(QWidget):
         else:
             self.clear()
 
+    # ---- texts
+    def text_font(self, text: str, size: float) -> QFont:
+        """The font of a text box whose letters are size points high: ET-Notes' own choice (a Uyghur font for Uyghur,
+        which it makes bigger where the font draws small), a little bolder so it reads well on a picture."""
+        plain, font = self.host.text_font("", 10), QFont(self.host.text_font(text, 10))
+        font.setPixelSize(max(1, round(size * font.pointSizeF() / max(1.0, plain.pointSizeF()))))
+        if font.family() == plain.family():
+            font.setWeight(QFont.Weight.DemiBold)
+        font.setStyleStrategy(QFont.StyleStrategy.NoSubpixelAntialias)     # the same while typing and afterwards
+        return font
+
+    def new_text(self, start: QPointF, text: str = "", wrap: float | None = None) -> TextBox:
+        """A text box in the chosen colour and size that starts at start (its first line's left end; the right end for
+        text from the right)."""
+        return TextBox(self.text_font, self.page, QRectF(self.rect()), start, self.colour_value(), self.sizes["text"],
+                       text, wrap, self.layoutDirection() == Qt.LayoutDirection.RightToLeft)
+
+    def text_at(self, point: QPointF) -> TextBox | None:
+        """The text under the mouse; none where a picture pasted later covers it, so a new one can go on that."""
+        item = self.movable_at(point)
+        return item if isinstance(item, TextBox) else None
+
+    def write_at(self, point: QPointF, frame: QRectF | None = None) -> None:
+        """A new text to type: its first line is where the click was, or in the box that was dragged."""
+        if frame is not None:
+            corner = frame.topLeft() + QPointF(TEXT_MARGIN, TEXT_MARGIN)
+            self._begin_text(self.new_text(corner, wrap=max(frame.width(), self.sizes["text"] * 2)))
+            return
+        box = self.new_text(point)
+        line = box.rect.height() - 2 * TEXT_MARGIN
+        box.start = QPointF(point.x(), point.y() - line / 2)
+        box.layout()
+        self._begin_text(box)
+
+    def change_text(self, box: TextBox, click: QPointF | None = None) -> None:
+        """Types in a finished text again. The colour and the size of the bar become its own."""
+        self.finish_text()
+        self._written = (self.page.items.index(box), box.state())
+        self.page.items.remove(box)
+        self.sizes["text"] = min(SIZES["text"][2], box.size)
+        self.colour = next((name for name, value in COLOURS.items() if QColor(value) == box.colour), self.colour)
+        self._begin_text(box, click)
+
+    def _begin_text(self, box: TextBox, click: QPointF | None = None) -> None:
+        self.writing = box
+        self.selected = self.hovered = None
+        self.editor.begin(box, click.toPoint() if click is not None else None)
+        self.rebuild()
+
+    def text_typed(self, text: str) -> None:
+        """The editor's text changed: the box grows with it (and goes to the right when Uyghur or Arabic begins)."""
+        if self.writing is not None:
+            self.writing.text = text
+            self._show_writing()
+
+    def _show_writing(self) -> None:
+        self.writing.layout()
+        self.editor.fit(self.writing)
+        self.update()
+
+    def finish_text(self) -> bool:
+        """The text being typed becomes part of the drawing; an empty one is forgotten (an old one that was emptied is
+        taken away, and Ctrl+Z brings it back). True when a text was finished."""
+        box, self.writing = self.writing, None
+        self.text_press = self.text_frame = None   # a press with the text tool that is still going on is over too
+        if box is None:
+            return False
+        written, self._written = self._written, None
+        self.editor.hide()
+        self.setFocus()
+        empty, now = not box.text.strip(), box.state()
+        if written is None:
+            if not empty:
+                self.page.remember()
+                self.page.items.append(box)
+        else:
+            index, before = written
+            box.restore(before)                    # as it was, so undo goes back to that
+            self.page.items.insert(index, box)
+            if empty:
+                self.page.remember()
+                self.page.items.remove(box)
+            elif now != before:
+                self.page.remember()
+                box.restore(now)
+        self.rebuild()
+        return not empty
+
+    def _press_text(self, point: QPointF) -> None:
+        """The text tool: a click on a text changes it, dragging moves it; anywhere else a click starts a new one and
+        dragging makes a box for it."""
+        self.text_press = (self.text_at(point), point)
+
+    def _drag_text(self, point: QPointF) -> None:
+        box, start = self.text_press
+        if self.text_frame is None and (point - start).manhattanLength() < 6:
+            return
+        if box is None:
+            self.text_frame = QRectF(start, point).normalized()
+            self.update()
+            return
+        self.text_press = None                     # a text: it moves, as with the move tool
+        self.drag = ("move", None, start, QRectF(box.rect), box.state())
+        self._drag_saved = False
+        self.selected = box
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self._drag_to(point)
+
+    def _release_text(self, point: QPointF) -> None:
+        (box, start), frame = self.text_press, self.text_frame
+        self.text_press = self.text_frame = None
+        if box is not None:
+            self.change_text(box, point)
+        elif frame is not None and frame.width() >= 30:
+            self.write_at(start, frame)
+        else:
+            self.write_at(start)
+
+    def _hover_text(self, point: QPointF) -> None:
+        hovered = self.text_at(point)
+        if hovered is not self.hovered:
+            self.hovered = hovered
+            self.update()
+
     # ---- pictures
     def paste(self) -> None:
         if self.mouse_mode:
             self.draw_again(self.paste)
             return
+        self.finish_text()
         images = pictures_from(QGuiApplication.clipboard().mimeData())
         if images:
             self.add_pictures(images)
@@ -1415,9 +1989,10 @@ class DrawWindow(QWidget):
         self.selected = picture
         self.rebuild()
 
-    def picture_at(self, point: QPointF) -> Picture | None:
+    def movable_at(self, point: QPointF) -> Picture | TextBox | None:
+        """The picture or the text under the mouse, for the move tool."""
         for item in reversed(self.page.items):
-            if isinstance(item, Picture) and item.rect.contains(point):
+            if isinstance(item, (Picture, TextBox)) and item.rect.contains(point):
                 return item
         return None
 
@@ -1431,7 +2006,7 @@ class DrawWindow(QWidget):
 
     def _hover(self, point: QPointF) -> None:
         corner = self.corner_at(point)
-        hovered = self.picture_at(point)
+        hovered = self.movable_at(point)
         if corner is not None:
             self.setCursor(Qt.CursorShape.SizeFDiagCursor if corner in (0, 2) else Qt.CursorShape.SizeBDiagCursor)
         else:
@@ -1443,33 +2018,34 @@ class DrawWindow(QWidget):
     def _press_move(self, point: QPointF) -> None:
         corner = self.corner_at(point)
         if corner is not None:
-            self.drag = ("resize", corner, point, QRectF(self.selected.rect))
+            self.drag = ("resize", corner, point, QRectF(self.selected.rect), self.selected.state())
         else:
-            self.selected = self.picture_at(point)
-            self.drag = ("move", None, point, QRectF(self.selected.rect)) if self.selected else None
+            self.selected = self.movable_at(point)
+            self.drag = ("move", None, point, QRectF(self.selected.rect), self.selected.state()) if self.selected \
+                else None
             if self.selected:
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
         self._drag_saved = False
         self.update()
 
     def _drag_to(self, point: QPointF) -> None:
-        kind, corner, start, rect = self.drag
+        kind, corner, start, rect, state = self.drag
         if not self._drag_saved:
             if (point - start).manhattanLength() < 2:
                 return
             self.page.remember()
             self._drag_saved = True
         if kind == "move":
-            self.selected.rect = rect.translated(point - start)
-        else:                                      # a corner: the picture keeps its shape, the other corner stays
+            self.selected.move_to(rect.topLeft() + point - start)
+        else:                                      # a corner: it keeps its shape, and the other corner stays
             fixed = corners(rect)[(corner + 2) % 4]
             scale = max(abs(point.x() - fixed.x()) / max(1.0, rect.width()),
                         abs(point.y() - fixed.y()) / max(1.0, rect.height()))
             scale = max(scale, 16 / max(1.0, min(rect.width(), rect.height())))
-            width, height = rect.width() * scale, rect.height() * scale
-            x = fixed.x() - width if corner in (0, 3) else fixed.x()
-            y = fixed.y() - height if corner in (0, 1) else fixed.y()
-            self.selected.rect = QRectF(x, y, width, height)
+            self.selected.resize_from(state, scale)
+            width, height = self.selected.rect.width(), self.selected.rect.height()
+            self.selected.move_to(QPointF(fixed.x() - width if corner in (0, 3) else fixed.x(),
+                                          fixed.y() - height if corner in (0, 1) else fixed.y()))
         self.fast = True
         self.rebuild()
 
@@ -1573,10 +2149,10 @@ class DrawWindow(QWidget):
         self._erase_along(point, point)
 
     def _erase_along(self, start: QPointF, end: QPointF) -> None:
-        """Rubs out every line the eraser touches on its way from start to end."""
+        """Rubs out every line and text the eraser touches on its way from start to end."""
         radius = self.sizes["eraser"] / 2
         steps = max(1, math.ceil(math.hypot(end.x() - start.x(), end.y() - start.y()) / max(2.0, radius / 2)))
-        lines = [item for item in self.page.items if isinstance(item, Stroke)]
+        lines = [item for item in self.page.items if isinstance(item, (Stroke, TextBox))]
         hit: set[int] = set()
         for step in range(steps + 1):
             point = start + (end - start) * (step / steps)
@@ -1612,13 +2188,20 @@ class DrawWindow(QWidget):
         button = event.button()
         if self.toast.isVisible():                     # a message never stays in the way of drawing
             self.toast.hide()
+        self.size_tip.hide()
+        if self.writing is not None:                   # a click beside the text finishes it, and does nothing else;
+            typed = self.finish_text()                 # with nothing typed yet it is where the text should go instead
+            if button != Qt.MouseButton.LeftButton or (typed and self.text_at(point) is None):
+                return
         if button == Qt.MouseButton.RightButton and self.tool != "move" and self.current is None \
-                and self.crop_drag is None:
+                and self.crop_drag is None and self.text_press is None and self.drag is None:
             self._start_erasing(point)                # the right button rubs out, whatever the tool
             return
         if button != Qt.MouseButton.LeftButton or self.erasing or self.crop_drag is not None:
             return
-        if self.tool == "move":
+        if self.tool == "text":
+            self._press_text(point)
+        elif self.tool == "move":
             self._press_move(point)
         elif self.tool == "crop":
             self._press_crop(point)
@@ -1634,7 +2217,14 @@ class DrawWindow(QWidget):
             self.current = (self.tool, self.colour_value(), width, points)
             self.update(self._live_rect())
 
-    def mouseDoubleClickEvent(self, event):       # a quick second click is still a click (a dot, a new line)
+    def mouseDoubleClickEvent(self, event):
+        """A quick second click is still a click (a dot, a new line); on a text the move tool chose it changes it."""
+        box = self.text_at(event.position()) if self.tool == "move" else None
+        if box is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.drag = None
+            self.set_tool("text")
+            self.change_text(box, event.position())
+            return
         self.mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -1659,6 +2249,10 @@ class DrawWindow(QWidget):
             self._crop_drag_to(point)
         elif self.drag is not None:
             self._drag_to(point)
+        elif self.text_press is not None:
+            self._drag_text(point)
+        elif self.tool == "text":
+            self._hover_text(point)
         elif self.tool == "move":
             self._hover(point)
         elif self.tool == "crop":
@@ -1675,12 +2269,19 @@ class DrawWindow(QWidget):
             self.trail.append((None, time.monotonic()))     # the next press starts a new line
         elif self.crop_drag is not None and button == Qt.MouseButton.LeftButton:
             self._finish_crop_drag(event.position())
+        elif self.text_press is not None and button == Qt.MouseButton.LeftButton:
+            self._release_text(event.position())
         elif self.drag is not None and button == Qt.MouseButton.LeftButton:
             self.drag = None
             if self.fast:
                 self.fast = False
                 self.rebuild()
-            self._hover(event.position())
+            if self.tool == "text":                # it was moved with the text tool
+                self.selected = None
+                self.update_cursor()
+                self._hover_text(event.position())
+            else:
+                self._hover(event.position())
 
     def _live_rect(self) -> QRect:
         """Where the line being drawn changed: the last steps of a pen line, or the whole shape."""
@@ -1716,7 +2317,9 @@ class DrawWindow(QWidget):
         self.bar.sync()
 
     def wheelEvent(self, event):
-        self.change_size(event.angleDelta().y() / 120)
+        if event.phase() != Qt.ScrollPhase.ScrollMomentum:      # (a Mac's trackpad rolls on after the fingers left)
+            self.change_size(event.angleDelta().y() / 120, event.globalPosition().toPoint())
+        event.accept()
 
     # ---- the keyboard
     def keyPressEvent(self, event):
@@ -1761,9 +2364,14 @@ class DrawWindow(QWidget):
             super().keyPressEvent(event)
 
     def escape(self) -> None:
-        """Esc stops what is going on first (a line, a change of the area, a recording, a chosen picture, the area);
-        with nothing going on it ends draw mode."""
-        if self.current is not None:
+        """Esc stops what is going on first (a text, a line, a change of the area, a recording, a chosen picture, the
+        area); with nothing going on it ends draw mode."""
+        if self.writing is not None:
+            self.finish_text()
+        elif self.text_press is not None:
+            self.text_press = self.text_frame = None
+            self.update()
+        elif self.current is not None:
             self.update(self._live_rect())
             self.current = None
         elif self.crop_drag is not None:
@@ -1783,6 +2391,7 @@ class DrawWindow(QWidget):
         if self.mouse_mode:
             self.draw_again(self.copy)
             return
+        self.finish_text()
         self.host.copy_picture(self.picture())    # on the clipboard, and into Quick view
         self.show_toast(self.host.t("draw_copied"))
 
@@ -1791,6 +2400,7 @@ class DrawWindow(QWidget):
         if self.mouse_mode:
             self.draw_again(self.save)
             return
+        self.finish_text()
         try:
             path = Path(self.host.save_picture(self.picture()))
         except OSError as error:
@@ -1862,6 +2472,7 @@ class DrawWindow(QWidget):
         if state == "recording":
             self.recorder.stop()
             return
+        self.finish_text()
         busy = self.current is not None or self.drag is not None or self.crop_drag is not None or self.erasing
         if state or busy or self._done or self._returning or self.recorder.busy() or kind not in ("video", "gif"):
             return
@@ -1877,6 +2488,7 @@ class DrawWindow(QWidget):
         self.rec_count = COUNT_FROM
         self.toast.hide()
         self.ink.toast.hide()
+        self.size_tip.hide()
         self.crop_bar.hide()
         record.keep_out_of_recordings(self.bar, True)
         self._rec_timer.start()
@@ -1953,6 +2565,7 @@ class DrawWindow(QWidget):
         event.acceptProposedAction()
 
     def dropEvent(self, event):
+        self.finish_text()
         images = pictures_from(event.mimeData())
         if images:
             event.acceptProposedAction()
@@ -1995,8 +2608,14 @@ class DrawWindow(QWidget):
         place = tools.pos() - self.geometry().topLeft()
         return {"visible": self.isVisible(), "page": self.page.name, "tool": self.tool, "colour": self.colour,
                 "sizes": {kind: round(size, 2) for kind, size in self.sizes.items()},
-                "items": {name: [item.kind if isinstance(item, Stroke) else "picture" for item in page.items]
-                          for name, page in self.pages.items()},
+                "items": {name: [item.kind for item in page.items] for name, page in self.pages.items()},
+                "texts": [[item.text, rect(item.rect), item.colour.name(), round(item.size, 1)]
+                          for item in self.page.items if isinstance(item, TextBox)],
+                "writing": {"text": self.writing.text, "rect": rect(self.writing.rect), "size": self.writing.size,
+                            "colour": self.writing.colour.name(), "keys": self.editor.hasFocus()}
+                if self.writing is not None else None,
+                "size_tip": self.size_tip.text() if self.size_tip.isVisible() else "",
+                "widths": [item.width for item in self.page.items if isinstance(item, Stroke)],
                 "pictures": [rect(item.rect) for item in self.page.items if isinstance(item, Picture)],
                 "selected": rect(self.selected.rect) if self.selected is not None else None,
                 "undo": len(self.page.undo), "saved": [str(path) for path in self.saved],

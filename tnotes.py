@@ -11,10 +11,10 @@ Press Ctrl+Alt+N in any program and ET-Notes opens, with these panels:
 Every panel moves (Qt's dock widgets): drag its title to another place in the window, onto another panel (they
 become tabs) or out of the window (a window of its own); close it, and open it again from the ⋯ menu. The layout
 can be saved as a workspace with a name, to switch between layouts.
-Ctrl+Alt+D (or the pen button) is draw mode: drawing on the screen or on a board, to show something; its area tool
-copies or saves just one part, its mouse button gives the normal mouse back while the drawing and the bar stay, its
-house button opens ET-Notes, and its record and GIF buttons record a video, or a GIF of up to 5 seconds, of the
-screen or the area (draw.py, record.py). Pictures are saved as PNG, JPG or whichever is smaller (pictures.py).
+Ctrl+Alt+D (or the pen button) is draw mode: drawing and typing on the screen or on a board, to show something; its
+area tool copies or saves just one part, its mouse button gives the normal mouse back while the drawing and the bar
+stay, its house button opens ET-Notes, and its record and GIF buttons record a video, or a GIF of up to 5 seconds, of
+the screen or the area (draw.py, record.py). Pictures are saved as PNG, JPG or whichever is smaller (pictures.py).
 
 It waits in the tray (near the clock) and keeps everything on this PC, in %APPDATA%\\T-Notes\\t-notes.db, with a
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
@@ -48,7 +48,7 @@ APP_NAME = "ET-Notes"
 OLD_NAME = "T-Notes"              # the name until 1.6.0: the data folder and the start-with-Windows entry keep it
 STARTER = "T-Notes.exe"           # a copy from GitHub: the small starter setup.cmd builds (setup.cmd, launcher/)
 APP_ID = "TProduction.TNotes"
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 IS_WINDOWS = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built ET-Notes.exe / ET-Notes.app (tnotes.spec)
@@ -4185,7 +4185,10 @@ class TNotes(QObject):
             draw.Stroke("circle", colour["blue"], 4, [pen.topLeft() + QPointF(-9, -9),
                                                       pen.bottomRight() + QPointF(9, 9)]),
             draw.Stroke("box", colour["green"], 4, [clip.topLeft() + QPointF(-4, -3),
-                                                    clip.bottomRight() + QPointF(4, 3)])]
+                                                    clip.bottomRight() + QPointF(4, 3)]),
+            draw.TextBox(canvas.text_font, canvas.page, QRectF(canvas.rect()),
+                         QPointF(edge + side * 230, task.center().y() + 122), colour["red"], 26,
+                         "ئاۋۋال بۇنى قىلىڭ" if self.lang == "ug" else "Do this first")]
         canvas.rebuild()
         self.settle()
         canvas.snapshot().save(str(folder / f"draw-{name}.png"))

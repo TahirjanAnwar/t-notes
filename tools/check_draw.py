@@ -9,7 +9,10 @@ remembered for next time. It also leaves pictures of the tool bar and the area (
 in test-output\\draw, to look at. Its copies are marked private (a real ET-Notes doesn't keep them), and the clipboard
 is put back as it was at the end.
 
-    .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR]
+    .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR] [--part drawing|texts|recording|languages]
+
+Without --part it does all four, one after the other. The parts don't need each other, so they can also run at the same
+time, each with its own OUT_DIR; only "drawing" uses the clipboard. "texts" is the mouse wheel's sizes and text boxes.
 """
 from __future__ import annotations
 
@@ -22,12 +25,17 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-OUT = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "test-output" / "draw").resolve()
+ARGS = sys.argv[1:]
+PART = ""
+if "--part" in ARGS:
+    PART = ARGS[ARGS.index("--part") + 1]
+    del ARGS[ARGS.index("--part"):ARGS.index("--part") + 2]
+OUT = Path(ARGS[0] if ARGS else ROOT / "test-output" / (f"draw-{PART}" if PART else "draw")).resolve()
 os.environ["T_NOTES_HOME"] = str(OUT / "home")       # tnotes is only imported for its look and texts
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, QTimer, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import (QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QImage,  # noqa: E402
-                           QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QWheelEvent)
+                           QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QTextCursor, QWheelEvent)
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import draw  # noqa: E402
@@ -260,18 +268,29 @@ def main() -> int:
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True)
     app = QApplication(sys.argv)
-    original_clipboard = clipboard_copy()
-    try:
-        return checks(app)
-    finally:
-        QGuiApplication.clipboard().setMimeData(original_clipboard)
-
-
-def checks(app: QApplication) -> int:
     tnotes.apply_palette(app)
     app.setStyleSheet(tnotes.STYLE)
+    parts = {"drawing": check_drawing, "texts": check_texts, "recording": check_recording,
+             "languages": check_languages}
+    chosen = [PART] if PART else list(parts)
+    original_clipboard = clipboard_copy() if "drawing" in chosen else None
+    try:
+        for name in chosen:
+            app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+            app.setFont(Host("en").fonts.ui("en"))
+            parts[name](app)
+    finally:
+        if original_clipboard is not None:
+            QGuiApplication.clipboard().setMimeData(original_clipboard)
+    failed = [name for name, ok, _ in results if not ok]
+    print()
+    print("ALL PASSED" if not failed else f"{len(failed)} FAILED: {', '.join(failed)}")
+    print(f"Pictures: {OUT}")
+    return 1 if failed else 0
+
+
+def check_drawing(app: QApplication) -> None:
     host = Host("en")
-    app.setFont(host.fonts.ui("en"))
     w = open_window(host, app)
     ctrl = Qt.KeyboardModifier.ControlModifier
     shift = Qt.KeyboardModifier.ShiftModifier
@@ -584,6 +603,43 @@ def checks(app: QApplication) -> int:
           f"{again.tool} {again.colour}")
     again.finish()
 
+    # typing a text, and the clipboard
+    host = Host("en")
+    w = open_window(host, app)
+    drag(w, line((200, 300), (420, 360)))
+    before = items(w)
+    key(w, Qt.Key.Key_T, "t")
+    drag(w, [(300, 820)])
+    type_in(w, "see ")
+    put_on_clipboard("these words")
+    settle(app)
+    key(w.editor, Qt.Key.Key_V, "", ctrl)
+    check("Ctrl+V while typing pastes copied words into the text", w.writing is not None
+          and w.writing.text == "see these words", w.writing.text if w.writing else "finished")
+    taken: list[str] = []
+    w.editor.copy = lambda: taken.append(w.editor.textCursor().selectedText())      # (not on the real clipboard)
+    key(w.editor, Qt.Key.Key_A, "", ctrl)
+    key(w.editor, Qt.Key.Key_C, "", ctrl)
+    check("Ctrl+C with words chosen copies those words", taken == ["see these words"] and w.writing is not None, str(taken))
+    w.editor.moveCursor(QTextCursor.MoveOperation.End)
+    copies = len(host.copies)
+    key(w.editor, Qt.Key.Key_C, "", ctrl)
+    check("... with none chosen the whole page, and the text is finished", len(host.copies) == copies + 1
+          and host.copies[-1].width() == W and items(w) == before + ["text"] and w.writing is None)
+    drag(w, [(300, 760)])
+    type_in(w, "and a picture")
+    put_on_clipboard(image=picture)
+    settle(app)
+    key(w.editor, Qt.Key.Key_V, "", ctrl)
+    check("Ctrl+V with a copied picture puts it on the page, not in the text", items(w) == before + ["text", "text", "picture"]
+          and w.tool == "move" and w.writing is None, str(items(w)[len(before):]))
+    for _ in range(3):
+        key(w, Qt.Key.Key_Z, "", ctrl)
+    check("... and Ctrl+Z takes them away one by one", items(w) == before, str(items(w)))
+    put_on_clipboard("just text")
+    settle(app)
+    w.finish()
+
     # speed: many lines
     w = open_window(host, app)
     for n in range(300):
@@ -702,7 +758,368 @@ def checks(app: QApplication) -> int:
           finished == [True] and not w.bar.isVisible() and not w.ink.isVisible())
     settle(app)
 
-    # recording: a video and a GIF (the frames are made-up pictures: the checks never read the real screen)
+
+def type_in(w, text: str) -> None:
+    """Types into the text being written, a key at a time."""
+    for ch in text:
+        qt_key = Qt.Key.Key_Return if ch == "\n" else Qt.Key(ord(ch.upper())) if ch.isascii() else Qt.Key.Key_unknown
+        QApplication.sendEvent(w.editor, QKeyEvent(QEvent.Type.KeyPress, qt_key, Qt.KeyboardModifier.NoModifier,
+                                                   "\r" if ch == "\n" else ch))
+
+
+def moved_pixels(a: QImage, b: QImage, rect: QRect, leave_out: QRect = QRect()) -> int:
+    """How many pixels inside rect are clearly different in the two pictures."""
+    return sum(1 for y in range(rect.top() + 2, rect.bottom() - 2) for x in range(rect.left() + 2, rect.right() - 2)
+               if not leave_out.contains(x, y)
+               and abs(a.pixelColor(x, y).lightness() - b.pixelColor(x, y).lightness()) > 40)
+
+
+def dot_width(w) -> float:
+    """How wide the coloured dot at the mouse is (the red pen's cursor), in pixels; half-covered ones count half."""
+    image = w.cursor().pixmap().toImage().convertToFormat(QImage.Format.Format_ARGB32)
+    row = image.height() // 2
+    red = QColor(draw.COLOURS["red"])
+    return round(sum(max(0, colour.red() - max(colour.green(), colour.blue())) * colour.alpha()
+                     for colour in (image.pixelColor(x, row) for x in range(image.width())))
+                 / 255 / (red.red() - max(red.green(), red.blue())), 1)
+
+
+def wheel_on(widget, turns: float) -> None:
+    QApplication.sendEvent(widget, QWheelEvent(QPointF(5, 5), QPointF(widget.mapToGlobal(QPoint(5, 5))), QPoint(0, 0),
+                                               QPoint(0, round(120 * turns)), NONE, Qt.KeyboardModifier.NoModifier,
+                                               Qt.ScrollPhase.NoScrollPhase, False))
+
+
+def check_texts(app: QApplication) -> None:
+    """The mouse wheel's sizes, which show next to the mouse, and the text boxes."""
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    host = Host("en")
+    w = open_window(host, app)
+
+    # the wheel: every turn changes the pen, and shows
+    seen = [(w.sizes["line"], dot_width(w))]
+    for turns in (1, 1, 1, 1, -1, -1, -1, -1, -1, -1):
+        wheel(w, turns)
+        seen.append((w.sizes["line"], dot_width(w)))
+    check("each turn of the wheel makes the pen at least 1 thicker or thinner (4 to 8, down to 2)",
+          [size for size, _ in seen] == [4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2], str([size for size, _ in seen]))
+    check("... and the dot at the mouse is as big as the line, every time", all(abs(dot - size) <= 0.6 for size, dot in seen),
+          str(seen))
+    wheel(w, 1)
+    tip = w.size_tip.geometry()
+    check("the new size shows next to the mouse (not under it)", w.state()["size_tip"] == "3"
+          and not tip.contains(QPoint(800, 450)) and abs(tip.center().x() - 800) < 120
+          and abs(tip.center().y() - 450) < 120, f"{w.state()['size_tip']!r} {tip}")
+    places = [QPoint(x, y) for x in (2, 800, W - 3) for y in (2, 450, H - 3)]
+    inside = []
+    for spot in places:
+        w.change_size(1, spot)
+        inside.append(QRect(0, 0, W, H).contains(w.size_tip.geometry()) and not w.size_tip.geometry().contains(spot))
+    check("... also at every edge of the screen", all(inside), str(inside))
+    settle(app, draw.SIZE_TIP_MS / 1000 + 0.3)
+    check("... and goes away by itself", w.state()["size_tip"] == "")
+    before = w.sizes["line"]
+    wheel_on(w.bar, 1)                                       # (over its buttons: check_app, with the real mouse)
+    check("the wheel works over the bar too", w.sizes["line"] > before and w.state()["size_tip"] != "",
+          f"{before} {w.sizes['line']}")
+    w.sizes["line"] = 4.0
+    mouse(w, QEvent.Type.MouseButtonPress, (200, 300), LEFT, LEFT)
+    mouse(w, QEvent.Type.MouseMove, (300, 300), NONE, LEFT)
+    wheel(w, 3)
+    mouse(w, QEvent.Type.MouseMove, (400, 300), NONE, LEFT)
+    mouse(w, QEvent.Type.MouseButtonRelease, (400, 300), LEFT, NONE)
+    check("turning the wheel while drawing changes that line at once", w.state()["widths"] == [7.0], str(w.state()["widths"]))
+    drag(w, line((200, 400), (400, 400)))
+    check("... and the next line has the new width too", w.state()["widths"] == [7.0, 7.0], str(w.state()["widths"]))
+    key(w, Qt.Key.Key_Plus, "+")
+    key(w, Qt.Key.Key_Minus, "-")
+    key(w, Qt.Key.Key_Minus, "-")
+    check("the + and - keys do the same", w.sizes["line"] == 6 and w.state()["size_tip"] == "6", str(w.sizes["line"]))
+    key(w, Qt.Key.Key_H, "h")
+    wheel(w, 1)
+    check("the highlighter has its own size", w.sizes["marker"] == 29 and w.sizes["line"] == 6, str(w.sizes))
+    key(w, Qt.Key.Key_P, "p")
+    for _ in range(8):
+        QApplication.sendEvent(w, QWheelEvent(QPointF(800, 450), QPointF(800, 450), QPoint(0, 0), QPoint(0, 15), NONE,
+                                              Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+    check("a touchpad's small steps add up to a turn", 7 <= w.sizes["line"] <= 7.4, f"{w.sizes['line']:.2f}")
+    before = w.sizes["line"]
+    QApplication.sendEvent(w, QWheelEvent(QPointF(800, 450), QPointF(800, 450), QPoint(0, 0), QPoint(0, 240), NONE,
+                                          Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.ScrollMomentum, False))
+    check("... and its rolling on after the fingers left does nothing", w.sizes["line"] == before)
+    w.size_tip.hide()
+    sizes = dict(w.sizes)
+    for letter in "LMS":
+        key(w, Qt.Key(ord(letter)), letter.lower())
+        wheel(w, 1)
+    check("with the laser, the move tool and the area the wheel changes nothing", w.sizes == sizes
+          and w.state()["size_tip"] == "")
+    key(w, Qt.Key.Key_P, "p")
+    w.rec_kind, w.rec_count = "video", 3
+    wheel(w, 1)
+    check("while recording the size changes, but nothing shows (it would be in the recording)",
+          w.sizes["line"] > sizes["line"] and w.state()["size_tip"] == "")
+    w.rec_kind, w.rec_count = "", 0
+    tips = {name: button.toolTip() for name, button in w.bar.tools.items()}
+    check("the pens' tips say that the wheel changes the size", all("wheel" in tips[name] for name in
+          ("pen", "marker", "arrow", "box", "circle", "text", "eraser")) and "wheel" not in tips["laser"], tips["pen"])
+    size = w.sizes["line"]
+    w.clear()
+    w.finish()
+    w = open_window(host, app)
+    check("the size is remembered for the next time", abs(w.sizes["line"] - size) < 0.06, f"{size} {w.sizes['line']}")
+
+    # a text box: click, type, finish
+    key(w, Qt.Key.Key_T, "t")
+    state = w.state()
+    check("T picks the text tool, with a hint and a text cursor", w.tool == "text" and "type" in state["toast"]
+          and state["cursor"] == "IBeamCursor" and w.bar.tools["text"].isChecked(), f"{state['toast']!r} {state['cursor']}")
+    drag(w, [(300, 300)])
+    check("a click opens a place to type, right there, and it has the keys", w.state()["writing"] is not None
+          and w.writing.rect.contains(QPointF(302, 300)) and w.state()["writing"]["keys"] and items(w) == [],
+          str(w.state()["writing"]))
+    key(w.editor, Qt.Key.Key_Escape)
+    check("Esc with nothing typed leaves nothing behind, and draw mode stays", items(w) == [] and w.writing is None
+          and w.isVisible() and not w.page.undo)
+    drag(w, [(300, 300)])
+    type_in(w, "Pick 4 W")
+    check("letters and digits are typed, they don't pick tools, colours or boards", w.writing.text == "Pick 4 W"
+          and (w.tool, w.colour, w.page.name) == ("text", "red", "screen"), f"{w.writing.text!r} {w.tool} {w.colour}")
+    height, size = w.writing.rect.height(), w.writing.size
+    wheel_on(w.editor.viewport(), 2)
+    check("the wheel makes the text being typed bigger", w.writing.size > size + 1 and w.writing.rect.height() > height,
+          f"{size} -> {w.writing.size}")
+    w.bar.colours["blue"].click()
+    check("a colour of the bar colours it", w.state()["writing"]["colour"] == draw.COLOURS["blue"] and w.tool == "text")
+    height = w.writing.rect.height()
+    type_in(w, "\nsecond line")
+    check("Enter starts a new line", w.writing.text == "Pick 4 W\nsecond line" and w.writing.rect.height() > height * 1.5)
+    w.editor.setCursorWidth(0)                               # (without the blinking line, to compare)
+    settle(app)
+    typing, rect = w.grab().toImage(), w.writing.rect.toRect()
+    typing.save(str(OUT / "typing.png"))
+    drag(w, [(1200, 700)])
+    settle(app)
+    done = w.grab().toImage()
+    moved = moved_pixels(typing, done, rect)
+    check("a click beside it finishes the text (and starts no other)", items(w) == ["text"] and w.writing is None)
+    check("... which looks exactly as it did while typing", moved == 0, f"{moved} pixels differ")
+    w.editor.setCursorWidth(2)
+    w.snapshot().save(str(OUT / "text.png"))
+    blue = sum(1 for y in range(rect.top(), rect.bottom()) for x in range(rect.left(), rect.right())
+               if done.pixelColor(x, y).blue() > 200 and done.pixelColor(x, y).red() < 90)
+    white = sum(1 for y in range(rect.top(), rect.bottom()) for x in range(rect.left(), rect.right())
+                if done.pixelColor(x, y).lightness() > 240)
+    check("its letters are blue with a light edge, readable on the dark screen", blue > 300 and white > 300,
+          f"blue {blue} light {white}")
+
+    # changing, moving, resizing, undo
+    first = w.state()["texts"][0]
+    drag(w, [(first[1][0] + 12, first[1][1] + 18)])
+    check("a click on a text changes it again", w.writing is not None and w.writing.text == first[0] and items(w) == [])
+    key(w.editor, Qt.Key.Key_A, "", ctrl)
+    type_in(w, "New words")
+    key(w.editor, Qt.Key.Key_Return, "\r", ctrl)
+    check("Ctrl+Enter finishes it too", [t[0] for t in w.state()["texts"]] == ["New words"], str(w.state()["texts"]))
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("Ctrl+Z brings the old words back", [t[0] for t in w.state()["texts"]] == [first[0]]
+          and w.state()["texts"][0][1] == first[1])
+    key(w, Qt.Key.Key_Y, "", ctrl)
+    check("... and Ctrl+Y the new ones", [t[0] for t in w.state()["texts"]] == ["New words"])
+    steps = len(w.page.undo)
+    x, y, width, height = w.state()["texts"][0][1]
+    drag(w, [(x + 20, y + 20)])
+    key(w.editor, Qt.Key.Key_Escape)
+    check("opening a text and leaving it as it was is no step for Ctrl+Z", len(w.page.undo) == steps
+          and items(w) == ["text"])
+    drag(w, line((x + 20, y + 20), (x + 170, y + 120)))
+    check("dragging a text with the text tool moves it", w.state()["texts"][0][1] == [x + 150, y + 100, width, height]
+          and w.writing is None, str(w.state()["texts"][0][1]))
+    key(w, Qt.Key.Key_M, "m")
+    x, y = x + 150, y + 100
+    drag(w, line((x + 20, y + 20), (x + 40, y + 60)))
+    x, y = x + 20, y + 40
+    check("the move tool moves it too", w.state()["texts"][0][1][:2] == [x, y] and w.state()["selected"] is not None)
+    small = w.state()["texts"][0]
+    drag(w, line((x + width, y + height), (x + width * 2, y + height * 2)))
+    big = w.state()["texts"][0]
+    check("... and a corner makes its letters bigger, while the other corner stays", big[3] > small[3] * 1.7
+          and big[1][:2] == [x, y] and big[1][2] > width * 1.7, f"{small[1]} {small[3]} -> {big[1]} {big[3]}")
+    key(w, Qt.Key.Key_Delete)
+    check("Delete removes the chosen text", items(w) == [])
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("... and Ctrl+Z brings it back as it was", w.state()["texts"] == [big])
+    centre = QPointF(big[1][0] + big[1][2] / 2, big[1][1] + big[1][3] / 2)
+    QApplication.sendEvent(w, QMouseEvent(QEvent.Type.MouseButtonDblClick, centre, centre, LEFT, LEFT,
+                                          Qt.KeyboardModifier.NoModifier))
+    check("a double-click with the move tool changes a text", w.writing is not None and w.tool == "text")
+    key(w.editor, Qt.Key.Key_A, "", ctrl)
+    key(w.editor, Qt.Key.Key_Delete)
+    w.finish_text()
+    check("a text with all its words taken out goes away", items(w) == [])
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("... until Ctrl+Z", w.state()["texts"] == [big])
+    key(w, Qt.Key.Key_E, "e")
+    drag(w, line((big[1][0] - 60, centre.y()), (big[1][0] + 40, centre.y())))
+    check("the eraser rubs a text out", items(w) == [])
+    key(w, Qt.Key.Key_T, "t")
+
+    # width, the edges of the screen, other tools while typing
+    drag(w, line((300, 500), (520, 560)))
+    type_in(w, "a long text that goes on for quite some time in its box")
+    rect = w.writing.rect
+    check("dragging makes a box: the text gets lines of that width", rect.x() == 300 and abs(rect.width() - 220) <= 1
+          and rect.height() > w.writing.size * 3, str(rect))
+    key(w, Qt.Key.Key_P, "p")                                # (a tool of the bar, as if its button was clicked)
+    check("another tool finishes the text first", w.tool == "pen" and items(w) == ["text"])
+    key(w, Qt.Key.Key_T, "t")
+    drag(w, [(W - 20, H - 6)])
+    type_in(w, "next to the corner of the screen")
+    check("next to the edge of the screen a text stays on it", QRectF(0, 0, W, H).contains(w.writing.rect), str(w.writing.rect))
+    mouse(w, QEvent.Type.MouseButtonPress, (350, 520), RIGHT, RIGHT)
+    mouse(w, QEvent.Type.MouseButtonRelease, (350, 520), RIGHT, NONE)
+    check("a right click while typing only finishes it: nothing is rubbed out", items(w) == ["text", "text"])
+    drag(w, [(700, 200)])
+    drag(w, [(900, 250)])
+    check("a click elsewhere with nothing typed yet moves the place to type there", w.writing is not None
+          and w.writing.rect.contains(QPointF(902, 250)) and items(w) == ["text", "text"])
+    type_in(w, "saved")
+    key(w.editor, Qt.Key.Key_S, "", ctrl)
+    check("Ctrl+S while typing saves the picture with the text in it", len(w.state()["saved"]) == 1
+          and items(w)[-1] == "text" and w.writing is None)
+    picture = QImage(w.state()["saved"][0]) if w.state()["saved"] else QImage()
+    x, y, width, height = w.state()["texts"][-1][1]
+    check("... really", any(picture.pixelColor(int(x) + i, int(y) + j).blue() > 200 and
+                            picture.pixelColor(int(x) + i, int(y) + j).red() < 90
+                            for i in range(int(width)) for j in range(int(height))))
+
+    # keys while the mouse button is down, a text under a picture, Shift+Enter
+    old, before = w.state()["texts"][-1][1], items(w)
+    mouse(w, QEvent.Type.MouseButtonPress, (old[0] + 10, old[1] + 10), LEFT, LEFT)
+    key(w, Qt.Key.Key_W, "w")
+    mouse(w, QEvent.Type.MouseButtonRelease, (old[0] + 10, old[1] + 10), LEFT, NONE)
+    board = (w.page.name, w.writing, items(w))
+    key(w, Qt.Key.Key_W, "w")
+    mouse(w, QEvent.Type.MouseButtonPress, (1000, 600), LEFT, LEFT)
+    mouse(w, QEvent.Type.MouseMove, (1100, 650), NONE, LEFT)
+    key(w, Qt.Key.Key_P, "p")
+    mouse(w, QEvent.Type.MouseMove, (1150, 660), NONE, LEFT)
+    mouse(w, QEvent.Type.MouseButtonRelease, (1150, 660), LEFT, NONE)
+    check("another board or tool picked with the mouse button down on a text: nothing goes wrong",
+          board == ("white", None, []) and w.tool == "pen" and w.writing is None and items(w) == before
+          and w.state()["texts"][-1][1] == old, f"{board} {w.tool} {items(w)}")
+    cover = QImage(200, 120, QImage.Format.Format_RGB32)
+    cover.fill(QColor("#88aadd"))
+    w.add_pictures([cover])
+    w.page.items[-1].rect.moveTo(old[0] - 20, old[1] - 20)
+    w.rebuild()
+    key(w, Qt.Key.Key_T, "t")
+    drag(w, [(old[0] + 10, old[1] + 10)])
+    check("on a pasted picture a new text starts, also where an old one is under it", w.writing is not None
+          and w.writing.text == "" and items(w) == before + ["picture"], str(w.state()["writing"]))
+    type_in(w, "one")
+    key(w.editor, Qt.Key.Key_Return, "\r", Qt.KeyboardModifier.ShiftModifier)
+    type_in(w, "two")
+    check("Shift+Enter starts a new line too", w.writing.text == "one\ntwo" and w.editor.document().blockCount() == 2)
+    key(w.editor, Qt.Key.Key_Escape)
+    for _ in range(3):                                        # the text, the picture's place, the picture
+        if items(w) != before:
+            key(w, Qt.Key.Key_Z, "", ctrl)
+    check("... and Ctrl+Z takes both away", items(w) == before, str(items(w)))
+
+    # the boards, and the real desktop
+    drag(w, [(900, 600)])
+    type_in(w, "on the desktop")
+    w.bar.mouse.click()
+    x, y, width, height = w.state()["texts"][-1][1]
+    ink = w.ink.picture()
+    check("the mouse button keeps the text over the real desktop", w.mouse_mode and w.state()["texts"][-1][0] ==
+          "on the desktop" and any(ink.pixelColor(int(x) + i, int(y) + j).alpha() > 200 and
+                                   ink.pixelColor(int(x) + i, int(y) + j).blue() > 200
+                                   for i in range(int(width)) for j in range(int(height))))
+    w.size_tip.hide()
+    before = dict(w.sizes)
+    wheel_on(w.bar, 1)
+    check("the wheel over the bar works in mouse mode too", w.sizes["text"] > before["text"]
+          and w.state()["size_tip"] != "")
+    w.bar.tools["text"].click()
+    settle(app, 0.4)
+    check("the text button there draws again, ready for a text", not w.mouse_mode and w.tool == "text"
+          and w.state()["size_tip"] == "")
+    drag(w, [(500, 120)])
+    type_in(w, "one")
+    w.bar.boards["white"].click()
+    check("a board finishes the text on the screen, and has its own", w.page.name == "white" and items(w) == []
+          and items(w, "screen")[-1] == "text" and w.writing is None)
+    drag(w, [(500, 120)])
+    type_in(w, "two")
+    w.bar.undo.setEnabled(True)
+    w.bar.undo.click()
+    check("the undo button takes away the text being typed", items(w) == [] and w.writing is None)
+    drag(w, [(500, 120)])
+    type_in(w, "three")
+    w.finish()
+    check("closing draw mode while typing works", not w.isVisible())
+    settle(app)
+
+    # Uyghur: from the right, in its own font; the shortcuts with a Uyghur keyboard
+    app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+    host = Host("ug")
+    app.setFont(host.fonts.ui("ug"))
+    w = open_window(host, app)
+    key(w, Qt.Key.Key_T, "t")
+    drag(w, [(800, 300)])
+    type_in(w, "بۇ يەرنى چېكىڭ")
+    rect = w.writing.rect
+    check("Uyghur is written to the left of the click", abs(rect.right() - 806) <= 1 and rect.width() > 100, str(rect))
+    if host.fonts.uyghur:
+        check("... in a Uyghur font", w.text_font(w.writing.text, 28).family() == host.fonts.uyghur
+              and w.text_font("abc", 28).family() != host.fonts.uyghur, w.text_font(w.writing.text, 28).family())
+    if draw.IS_WINDOWS:                                       # the A key of a Uyghur keyboard types ھ
+        QApplication.sendEvent(w.editor, QKeyEvent(QEvent.Type.KeyPress, 0x6BE, ctrl, 0, 0x41, 0, ""))
+        check("Ctrl+A works with a Uyghur keyboard", w.editor.textCursor().selectedText() == w.writing.text)
+        w.editor.moveCursor(QTextCursor.MoveOperation.End)
+    type_in(w, "\nET-Notes 😀 دېگەن 2 app بار")
+    w.editor.setCursorWidth(0)
+    settle(app)
+    typing, rect = w.grab().toImage(), w.writing.rect.toRect()
+    caret = w.editor.cursorRect().translated(w.editor.geometry().topLeft()).adjusted(-7, -4, 7, 4)   # (it has an arrow)
+    typing.save(str(OUT / "text-ug.png"))
+    if host.fonts.uyghur:
+        look, families = QTextCursor(w.writing.doc), {}
+        for word in ("چېكىڭ", "ET-Notes", "دېگەن", "app", "بار"):
+            look.setPosition(len(w.writing.text[:w.writing.text.index(word) + 2].encode("utf-16-le")) // 2)
+            families[word] = look.charFormat().fontFamilies() or [w.writing.doc.defaultFont().family()]
+        plain = w.text_font("", 28).family()
+        check("English words in a Uyghur text keep the normal font", list(families.values()) ==
+              [[f] for f in (host.fonts.uyghur, plain, host.fonts.uyghur, plain, host.fonts.uyghur)], str(families))
+    key(w.editor, Qt.Key.Key_Escape)
+    check("Esc finishes it", items(w) == ["text"] and w.isVisible())
+    settle(app)
+    moved = moved_pixels(typing, w.grab().toImage(), rect, caret)
+    check("... and it looks exactly as it did while typing", moved == 0, f"{moved} pixels differ")
+    w.finish()
+    app.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+
+    # small screens: the whole bar still fits, also while recording
+    fits = []
+    for width, height in ((2560, 1080), (1366, 768), (1097, 617), (960, 540)):
+        shot = QImage(width, height, QImage.Format.Format_RGB32)
+        shot.fill(QColor("#335577"))
+        w = draw.DrawWindow(None, shot, Host("en"), QRect(0, 0, width, height))
+        w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        w.open()
+        w.rec_kind = "video"
+        w.bar.show_recording("video", "00:00")
+        settle(app)
+        fits.append((width, w.bar.width()))
+        w.rec_kind = ""
+        w.finish()
+    check("the bar fits on small screens too", all(bar <= width for width, bar in fits), str(fits))
+
+
+def check_recording(app: QApplication) -> None:
+    """Recording a video and a GIF (the frames are made-up pictures: the checks never read the real screen)."""
     host = Host("en")
     w = open_window(host, app)
     rec = host.recorder()
@@ -858,7 +1275,9 @@ def checks(app: QApplication) -> int:
     check("closing draw mode while recording still saves the video", len(host.files) == count + 1
           and host.files[-1][1] == "video" and Path(host.files[-1][0]).exists(), str(host.files[count:]))
 
-    # pictures of the tool bar in English and Uyghur (right to left)
+
+def check_languages(app: QApplication) -> None:
+    """Pictures of the tool bar in English and Uyghur (right to left), and every text in every language."""
     for lang in ("en", "ug"):
         host = Host(lang)
         app.setLayoutDirection(Qt.LayoutDirection.RightToLeft if lang in tnotes.RTL_LANGUAGES
@@ -880,7 +1299,8 @@ def checks(app: QApplication) -> int:
                       "draw_save", "draw_close", "draw_hint", "draw_grip", "draw_copied", "draw_saved",
                       "draw_save_failed", "draw_no_picture", "draw_crop_hint", "draw_crop_clear", "draw_mouse",
                       "draw_mouse_hint", "draw_home", "draw_record", "draw_gif", "draw_rec_cancel", "rec_saved_video",
-                      "rec_saved_gif", "rec_failed", "rec_no_media", "draw_save_type", "picture_type_now"]
+                      "rec_saved_gif", "rec_failed", "rec_no_media", "draw_save_type", "picture_type_now",
+                      "draw_text_hint", "draw_wheel"]
                    + [f"picture_{kind}{end}" for kind in pictures.TYPES for end in ("", "_short")]
                    if name not in tnotes.load_locales().get(lang, {})]
         check(f"every draw mode text is there in {lang}", not missing, ", ".join(missing))
@@ -888,12 +1308,6 @@ def checks(app: QApplication) -> int:
     for lang in ("ug", "tr", "ar", "nl"):
         missing = [name for name in tnotes.load_locales()["en"] if name not in tnotes.load_locales().get(lang, {})]
         check(f"every text is there in {lang}", not missing, ", ".join(missing))
-
-    failed = [name for name, ok, _ in results if not ok]
-    print()
-    print("ALL PASSED" if not failed else f"{len(failed)} FAILED: {', '.join(failed)}")
-    print(f"Pictures: {OUT}")
-    return 1 if failed else 0
 
 
 if __name__ == "__main__":
