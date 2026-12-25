@@ -13,7 +13,8 @@
 
     .venv\\Scripts\\python.exe tools\\check_update.py [--skip-exe] [--skip-git]
 
-The exe part builds the 9.9.9 test exe first (a minute or two, then it is reused until the sources change).
+The exe part builds the 9.9.9 test exe first (a minute or two, then it is reused until the sources change). The two
+parts don't need each other: with --skip-git in one window and --skip-exe in another they can run at the same time.
 Test windows and questions pop up for a moment while it runs. It never touches the real ET-Notes data, the
 start-with-Windows list or dist\\ET-Notes.exe.
 """
@@ -167,25 +168,25 @@ LIST_TEST_PROCESSES = (
     "Select-Object ProcessId, ParentProcessId, Name)")
 
 
-def test_processes() -> list[dict]:
-    """Programs running from the test folder: their exe, or the script on their command line, is in it."""
+def test_processes(work: Path) -> list[dict]:
+    """Programs running from a part's test folder: their exe, or the script on their command line, is in it."""
     result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", LIST_TEST_PROCESSES],
-                            env=dict(os.environ, T_NOTES_TEST_OUT=str(OUT)), capture_output=True, text=True,
+                            env=dict(os.environ, T_NOTES_TEST_OUT=str(work)), capture_output=True, text=True,
                             timeout=60)
     if result.returncode or result.stderr.strip():
         raise RuntimeError("couldn't list the running programs: " + result.stderr.strip()[:200])
     return json.loads(result.stdout or "[]")
 
 
-def stop_leftovers(wait: float = 10) -> list[str]:
+def stop_leftovers(work: Path, wait: float = 10) -> list[str]:
     """Test copies still running after a part has ended. A failed step can leave one behind, maybe with an error
     box on the screen. After a short wait they are ended: a one-file exe's inner process first, so its outer one
     can still clear away the unpacked files."""
     end = time.time() + wait
-    found = test_processes()
+    found = test_processes(work)
     while found and time.time() < end:
         time.sleep(1)
-        found = test_processes()
+        found = test_processes(work)
     pids = {p["ProcessId"] for p in found}
     inner = [p for p in found if p["ParentProcessId"] in pids]
     for p in inner + [p for p in found if p not in inner]:
@@ -419,7 +420,7 @@ def check_exe() -> None:
         except subprocess.TimeoutExpired:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
         github.close()
-    leftovers = stop_leftovers()
+    leftovers = stop_leftovers(work)
     check("no test copy is left running", not leftovers, ", ".join(leftovers))
     end = time.time() + 15
     while unpacked_folders() - unpacked_before and time.time() < end:
@@ -544,7 +545,7 @@ def check_git() -> None:
         junction = app / ".venv"
         if os.path.isjunction(junction):
             os.rmdir(junction)                     # the link only; the real .venv stays
-    leftovers = stop_leftovers()
+    leftovers = stop_leftovers(work)
     check("no test copy is left running", not leftovers, ", ".join(leftovers))
     copy.no_errors()
 
