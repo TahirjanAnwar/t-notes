@@ -728,21 +728,25 @@ WIN_MIME = 'application/x-qt-windows-mime;value="{}"'
 PRIVATE_MARKS = ("ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore")
 
 
-def is_private(mime: QMimeData) -> bool:
-    """True for copies that ask not to be kept: password managers (and ET-Notes' own secrets) mark them."""
+def is_private(mime: QMimeData) -> bool | None:
+    """True for copies that ask not to be kept: password managers (and ET-Notes' own secrets) mark them. None when
+    that can't be seen just now: the clipboard is empty, or another program is reading it at this very moment."""
     if IS_MAC:
         try:
             return keys.pasteboard_private()
         except Exception:  # noqa: BLE001
             return False
-    for name in mime.formats():
+    names = mime.formats()
+    for name in names:
         if any(mark in name for mark in PRIVATE_MARKS):
             return True
         if "CanIncludeInClipboardHistory" in name:
             data = bytes(mime.data(name))
-            if len(data) >= 4 and int.from_bytes(data[:4], "little") == 0:
+            if len(data) < 4:
+                return None
+            if int.from_bytes(data[:4], "little") == 0:
                 return True
-    return False
+    return False if names else None
 
 
 def mark_private(mime: QMimeData) -> None:
@@ -2851,6 +2855,7 @@ class TNotes(QObject):
         self._clip_timer.setSingleShot(True)
         self._clip_timer.setInterval(150)        # read a moment later: the program that copied may still be busy
         self._clip_timer.timeout.connect(self.read_clipboard)
+        self._clip_tries = 0                     # how often it still looks again, when it couldn't be read
         self._clear_timer = QTimer(self)
         self._clear_timer.setSingleShot(True)
         self._clear_timer.timeout.connect(self.clear_secret)
@@ -3497,13 +3502,18 @@ class TNotes(QObject):
 
     def _clipboard_changed(self) -> None:
         if self.settings.get("keep_copies"):
+            self._clip_tries = 5
             self._clip_timer.start()
 
     def read_clipboard(self) -> None:
         if time.monotonic() < self._ignore_clipboard_until:
             return
         mime = QGuiApplication.clipboard().mimeData()
-        if mime is None or is_private(mime):
+        private = is_private(mime) if mime is not None else None
+        if private is None and self._clip_tries > 0:     # another program is reading it: look again in a moment
+            self._clip_tries -= 1
+            self._clip_timer.start()
+        if private is not False:                         # never keep a copy that could be a private one
             return
         kind = clipboard_kind(mime)
         if kind == "picture":                        # Win+Shift+S, Copy image: it goes in Quick view

@@ -1,6 +1,7 @@
 """Checks store.py and vault.py without a window: the day plan moving on, notes, codes, copied texts, Quick view's
 list (newest first, search, only the newest copied pictures kept), search, the daily backup, and the PIN lock (wrong
-PIN, right PIN, after a restart, change, forgot). Also an old t-notes.db (from before Quick view) opening with it.
+PIN, right PIN, after a restart, change, forgot). Also an old t-notes.db (from before Quick view) opening with it, and
+that a copy marked private is never taken for a normal one (Windows).
 Uses a temporary folder, never the real t-notes.db.
 
     .venv\\Scripts\\python.exe tools\\check_store.py
@@ -190,6 +191,34 @@ def check_old_file(folder: Path) -> None:
     s.close()
 
 
+def check_private_copies() -> None:
+    from PySide6.QtCore import QByteArray, QMimeData
+    import tnotes
+
+    class Clipboard(QMimeData):
+        """What Windows shows of a copy: its formats, and the data of those that can be read at this moment."""
+        def __init__(self, **shown):
+            super().__init__()
+            self.shown = {f'application/x-qt-windows-mime;value="{name}"': data for name, data in shown.items()}
+
+        def formats(self):
+            return list(self.shown)
+
+        def retrieveData(self, name, kind):
+            return QByteArray(self.shown[name]) if name in self.shown else None
+
+    history = "CanIncludeInClipboardHistory"
+    for what, copy, wanted in (
+            ("a normal copy isn't private", Clipboard(Text=b"x"), False),
+            ("a copy that may be in the history isn't either", Clipboard(**{history: b"\1\0\0\0"}), False),
+            ("one that may not be in the history is", Clipboard(Text=b"x", **{history: b"\0\0\0\0"}), True),
+            ("a password manager's copy is", Clipboard(ExcludeClipboardContentFromMonitorProcessing=b""), True),
+            ("nothing readable (another program has the clipboard): can't tell", Clipboard(), None),
+            ("a mark that can't be read: can't tell", Clipboard(Text=b"x", **{history: b""}), None)):
+        seen = tnotes.is_private(copy)
+        check(f"private copies: {what}", seen is wanted, f"{seen}, not {wanted}")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
@@ -205,6 +234,8 @@ def main() -> int:
         reopened = st.Store(folder / "t-notes.db")
         check("everything is still there after reopening", len(reopened.clips()) > 0 and len(reopened.notes()) == 1)
         reopened.close()
+    if sys.platform == "win32":
+        check_private_copies()
     if vt.IS_MAC:
         vt.forget_mac_key()                       # the test's own Keychain key goes again
     print()

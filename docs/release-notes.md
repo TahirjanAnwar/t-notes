@@ -2,6 +2,7 @@ What's new in 1.8.0:
 - Text boxes in draw mode: click the new T button (or press T), click anywhere on the screen, and type. Uyghur and Arabic too
 - The mouse wheel now clearly changes the pen's size: every turn counts, and the new size shows next to the mouse
 - The wheel also works over the bar, on the line you are drawing and on the text you are typing
+- A copy that a password manager marks as private never lands in the Clipboard list, also when another app reads it too
 - Tasks carried over from earlier days get a colour by how long they have waited: blue, yellow, orange, red
 - New versions install by themselves when ET-Notes starts
 - The first start speaks your computer's language, if it is Uyghur, Arabic, Turkish, Dutch or English

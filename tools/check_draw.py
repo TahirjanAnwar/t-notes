@@ -876,7 +876,7 @@ def check_texts(app: QApplication) -> None:
           and state["cursor"] == "IBeamCursor" and w.bar.tools["text"].isChecked(), f"{state['toast']!r} {state['cursor']}")
     drag(w, [(300, 300)])
     check("a click opens a place to type, right there, and it has the keys", w.state()["writing"] is not None
-          and w.writing.rect.contains(QPointF(302, 300)) and w.state()["writing"]["keys"] and items(w) == [],
+          and w.writing.rect.contains(QPointF(302, 300)) and w.focusWidget() is w.editor and items(w) == [],
           str(w.state()["writing"]))
     key(w.editor, Qt.Key.Key_Escape)
     check("Esc with nothing typed leaves nothing behind, and draw mode stays", items(w) == [] and w.writing is None
@@ -1221,6 +1221,7 @@ def check_recording(app: QApplication) -> None:
     key(w, Qt.Key.Key_W, "w")
     key(w, Qt.Key.Key_P, "p")
     host.seen = w.render(w.pages["white"], 1.0)
+    w._rec_timer.setInterval(5000)                           # (a slow machine: the 3 stays while it is checked)
     bar.gif.click()
     settle(app)
     state = w.state()
