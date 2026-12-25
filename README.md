@@ -160,10 +160,14 @@ For a copy you can change: you need [Python 3.12](https://www.python.org/downloa
 
 ## Updates
 
-ET-Notes looks for a new version on GitHub when it starts, and every 6 hours after that. When there is one, a blue
-**Update** button shows up at the top of the window, and Windows shows a message.
-Click it, then **Install update**: ET-Notes downloads the new `ET-Notes.exe`, checks it, puts it in place of the old
-one and starts again. Your notes, codes and settings stay as they are.
+ET-Notes looks for a new version on GitHub when it starts, and every 6 hours after that.
+
+- **When it starts**, it installs a new version by itself (on Windows, from version 1.8.0): it downloads the new
+  `ET-Notes.exe`, checks it, puts it in place of the old one and starts again.
+- **Later**, and on a Mac, a blue **Update** button shows up at the top of the window, with a message. Click it, then
+  **Install update** (on a Mac it opens the download page).
+
+Your notes, codes and settings stay as they are.
 You can also look yourself: ⋯ menu → **Check for updates**.
 The check only asks GitHub which version is the newest: nothing about you or your notes is sent.
 
