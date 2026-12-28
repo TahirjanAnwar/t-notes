@@ -9,7 +9,8 @@ It works them with real keystrokes and checks that:
     Ctrl+0 change the note's text size (as in Notepad)
   - a second start shows the first copy's window; after a restart everything is still there, the text size too
   - draw mode (test shortcut Ctrl+Alt+F12), with the real mouse and keys: lines, keys for tools and colours, the
-    right button rubs out, Ctrl+Z, the white board, pasting and moving a picture, Ctrl+C, Ctrl+S, the area (make,
+    right button rubs out, Ctrl+Z, moving a line, the white board, pasting and moving a picture, Ctrl+C, Ctrl+S, the
+    area (make,
     move and resize it; Ctrl+C, its Copy button and Ctrl+S take only that part; its remove button, its button on the
     bar and Esc take it away), Esc and the pen button (ET-Notes steps aside and comes back). Copy and save only run on
     the white board, so no picture of the real screen is copied or saved; the mouse goes back where it was.
@@ -24,10 +25,12 @@ It works them with real keystrokes and checks that:
     button and the ET-Notes shortcut open ET-Notes and keep the drawing; the draw shortcut draws again; no old area
     comes back; the close button ends it all.
   - recording, for real: a GIF of the white board (3, 2, 1; a line drawn meanwhile is in it, the bar and the 3, 2, 1
-    are not; it stops by itself after 5 seconds and lands on the clipboard as a file), and a video of an area
-    strictly inside the test's own Notepad while typing there (the typing and the drawing are in it, the bar and the
-    red frame around the area are not). Only draw mode's own board and that Notepad are ever recorded: the area is
-    used only when Windows says Notepad is what shows at its corners and middle.
+    are not; it stops by itself after 5 seconds and lands on the clipboard as a file); a GIF of an area strictly
+    inside the test's own Notepad with the bar over it (neither the bar nor its tip is ever in it, also not when a pen
+    is clicked meanwhile and the screen is pictured again); and a video of that area while typing there (the
+    typing and the drawing are in it, the bar and the red frame around the area are not). Only draw mode's own board
+    and that Notepad are ever recorded: the area is used only when Windows says Notepad is what shows at its corners
+    and middle.
   - Quick view: draw mode's saved and copied pictures and both recordings are in it, with little pictures; real
     clicks on a row's copy button (a video as a file; a picture as a file and a picture) and delete button (into the
     Recycle Bin); the ⋯ menu's picture type (draw mode then saves a JPG); how copies are read (files from Explorer
@@ -49,7 +52,8 @@ or picture) and never touches the real ET-Notes data or the start-with-Windows l
 
 With --exe it checks the built one-file ET-Notes.exe instead of tnotes.py, and also that the exe would start with
 Windows from its own place and leaves no unpacked files behind in the temp folder.
---only text checks just the mouse wheel, the box button and the text boxes (under a minute).
+--only text checks just the mouse wheel, the box button and the text boxes (under a minute), --only recording just
+the recordings (with its own Notepad).
 --idle 60 starts only after nobody has touched the keyboard or mouse for 60 seconds (instead of 4), so that it doesn't
 take the mouse from somebody who is just reading. It also waits while the real ET-Notes is in draw mode.
 """
@@ -138,6 +142,7 @@ dwmapi = ctypes.WinDLL("dwmapi")
 dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.IsIconic.argtypes = [wintypes.HWND]
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.WindowFromPoint.restype = wintypes.HWND
 user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -333,6 +338,20 @@ def windows_on_top() -> list[tuple[int, int, int, int]]:
 
     user32.EnumWindows(EnumProc(visit), 0)
     return found
+
+
+def open_notepad() -> tuple[subprocess.Popen, int]:
+    """The test's own Notepad: its process and its window."""
+    process = subprocess.Popen(["notepad.exe"])
+    end = time.time() + 10
+    while time.time() < end:
+        pad = next(iter(windows_of(process.pid)), 0)
+        if pad:
+            time.sleep(0.5)
+            return process, pad
+        time.sleep(0.1)
+    process.kill()
+    raise Stop("Notepad didn't open")
 
 
 def place_notepad(pad: int) -> None:
@@ -609,6 +628,28 @@ def click_bar(name: str) -> None:
     mouse_drag([bar_spot(name)])
 
 
+def drag_bar(x: float, y: float) -> dict:
+    """Drags the draw bar by its edge until its corner is at x, y (draw mode's points), and says what is so then."""
+    d = command("draw_state")
+    left, top, _, height = d["bar"]
+    way = [(left + 8 + (x - left) * i / 12, top + height / 2 + (y - top) * i / 12) for i in range(13)]
+    points = [tuple(round((d["geometry"][i] + spot[i]) * d["ratio"]) for i in (0, 1)) for spot in way]
+    if root_at(*points[0]) != d["bar_window"]:
+        raise Stop(f"the draw bar isn't where its edge should be (there: {describe(root_at(*points[0]))})")
+    mouse_drag(points)
+    return command("draw_state")
+
+
+def tip_shown(pid: int) -> tuple[int, int, int, int] | None:
+    """Where a tip of the test copy shows now (left, top, width, height)."""
+    for hwnd in windows_of(pid):
+        name = ctypes.create_unicode_buffer(200)
+        user32.GetClassNameW(hwnd, name, 200)
+        if "ToolTip" in name.value:
+            return window_rect(hwnd)
+    return None
+
+
 def hold_bar(name: str, seconds: float, to: tuple[int, int] | None = None) -> None:
     """Holds the real mouse button down on a button of the draw bar, and lets it go there or somewhere else."""
     mouse(MOUSE_MOVE, *bar_spot(name))
@@ -690,6 +731,19 @@ def check_draw_mode() -> None:
     keys_to_drawing(ord("Z"), ctrl=True)
     d = command("draw_state")
     check("Ctrl+Z brings it back", d["items"]["screen"] == ["pen", "arrow"], str(d["items"]))
+    click_bar("move")
+    mouse(MOUSE_MOVE, *at(440, 435))
+    time.sleep(0.25)
+    pointer = command("draw_state")["cursor"]
+    must_be_front(window, "draw mode")
+    mouse_drag(track((440, 435), (540, 375)))
+    after = command("draw_state")
+    (x, y, width, height), new = d["lines"][0][1], after["lines"][0][1]
+    check("the move button: the mouse over a line is a hand, and dragging moves the line",
+          pointer == "OpenHandCursor" and abs(new[0] - x - 100) <= 1 and abs(new[1] - y + 60) <= 1
+          and new[2:] == [width, height] and after["selected"] == new and after["lines"][1] == d["lines"][1],
+          f"{pointer}, {d['lines'][0][1]} -> {new}")
+    keys_to_drawing(ord("A"))
 
     # The white board: the picture steps happen here, so nothing of the real screen is copied or saved
     keys_to_drawing(ord("W"))
@@ -1252,6 +1306,65 @@ def check_recording(pad: int) -> None:
     want = [*logical(left, top), width / ratio, height / ratio]
     if area is None or any(abs(a - b) > 1.5 for a, b in zip(area, want)):
         raise Stop(f"the area isn't where it was dragged ({area}, wanted {want}), so nothing was recorded")
+
+    # First a GIF of it with the bar over it. Just before it starts a tip shows, and meanwhile a pen is clicked: the bar
+    # went away for a moment then, and Windows 10 had a black box in its place once it was back
+    home = d["bar"][:2]
+    d = drag_bar(area[0] + 6, area[1] + 6)
+    if d["crop"] != area:
+        raise Stop(f"moving the bar changed the area ({area} -> {d['crop']}), so nothing was recorded")
+    name = next((name for name, box in sorted(d["bar_buttons"].items(), key=lambda item: item[1][0])
+                 if area[0] + 20 < box[0] and box[0] + box[2] < area[0] + area[2] - 60), "")
+    if not name:
+        raise Stop(f"no button of the bar is over the area ({area}, the bar {d['bar']}), so nothing was recorded")
+    click_bar("gif")
+    d = wait_draw(lambda s: s["recording"] == "countdown" and s["mouse"], 2, "the 3, 2, 1 over Notepad")
+    others = notepad_shows_there()
+    if others:
+        click_bar("gif")                                     # stops the 3, 2, 1: nothing is recorded
+        raise Stop(f"something else shows in the area, so the recording was stopped: {others}")
+    mouse(MOUSE_MOVE, *bar_spot(name))
+    pid, end, tip = winkeys.window_pid(d["bar_window"]), time.time() + 4, None
+    while time.time() < end and command("draw_state")["recording"] == "countdown":
+        tip = tip_shown(pid) or tip
+        time.sleep(0.05)
+    wait_draw(lambda s: s["recording"] == "recording", 5, "the GIF to start")
+    gone = tip_shown(pid) is None
+    time.sleep(0.6)
+    click_bar("pen")
+    d = wait_draw(lambda s: not s["mouse"] and s["bar_shown"], 5, "the pen to draw again")
+    time.sleep(0.8)
+    kept = command("draw_state")["bar_kept_out"]
+    r = wait_command("recording", lambda s: s["phase"] == "" and s["saved"] not in ("", str(path)), 15, "the GIF")
+    check("with the bar over the area: its tip shows during 3, 2, 1 and goes; a pen clicked meanwhile draws again",
+          tip is not None and gone and kept and d["tool"] == "pen", f"tip {tip}, gone {gone}, kept out {kept}")
+    gif = Image.open(r["saved"])
+
+    def paper(box: tuple[float, float, float, float]) -> list[int]:
+        """How much of that part of the screen is as light as Notepad's paper, in each frame of the GIF (percent)."""
+        sx, sy = gif.size[0] / width, gif.size[1] / height
+        part = (max(0, round((box[0] - left) * sx) + 3), max(0, round((box[1] - top) * sy) + 3),
+                min(gif.size[0], round((box[0] + box[2] - left) * sx) - 3),
+                min(gif.size[1], round((box[1] + box[3] - top) * sy) - 3))
+        found = []
+        for index in range(gif.n_frames):
+            gif.seek(index)
+            pixels = gif.convert("RGB").crop(part).get_flattened_data()
+            found.append(round(100 * sum(1 for c in pixels if min(c) > 200) / max(1, len(pixels))))
+        return found
+
+    bx, by, bw, bh = d["bar"]
+    under_bar = paper(((gx + bx) * ratio, (gy + by) * ratio, bw * ratio, bh * ratio))
+    under_tip = paper(tip)[:3] if tip else []
+    check("... neither the bar nor a black box is ever in the GIF: Notepad shows there in every frame",
+          min(under_bar) > 60, f"light in each of the {len(under_bar)} frames: {under_bar} %")
+    check("... nor is the tip: its place looks the same from the first frame on",
+          tip is not None and max(under_tip) - min(under_tip) <= 3, f"{under_tip} %")
+    d = wait_draw(lambda s: not s["recording"], 3, "the bar to be as before")
+    d = drag_bar(*home)
+    if d["crop"] != area:
+        raise Stop(f"the area changed ({area} -> {d['crop']}), so no video was recorded")
+
     click_bar("record")
     d = wait_draw(lambda s: s["recording"] == "countdown" and s["mouse"], 2, "the 3, 2, 1 over Notepad")
     others = notepad_shows_there()
@@ -1404,8 +1517,8 @@ def check_quick_view(real_running: bool) -> list[str]:
     window = state["window"]
     q = command("quick")
     shots = q["shots"]
-    check("Quick view has draw mode's saved and copied pictures and both recordings, each with a little picture",
-          sorted(shot[2] for shot in shots) == ["copied"] * 3 + ["recorded"] * 2 + ["saved"] * 2
+    check("Quick view has draw mode's saved and copied pictures and all recordings, each with a little picture",
+          sorted(shot[2] for shot in shots) == ["copied"] * 3 + ["recorded"] * 3 + ["saved"] * 2
           and {shot[1] for shot in shots} == {"picture", "video", "gif"} and all(shot[6] > 300 for shot in shots),
           json.dumps([[Path(s[0]).name, s[1], s[2], s[6]] for s in shots]))
     check("... newest first (the video), saying what each is",
@@ -1415,19 +1528,13 @@ def check_quick_view(real_running: bool) -> list[str]:
           all(Path(shot[0]).parent == HOME / "quick" for shot in shots if shot[2] == "copied"))
     command(f"grab {OUT / 'quick-view.png'}")
 
-    # Its copy button: a video as a file; a picture as a file and as a picture
+    # Its copy button: a video as a file
     must_be_front(window, "ET-Notes")
     set_clipboard("before the copy button", private=True)
     click_at(q["boxes"][0]["copy"], window, "the video's copy button")
     q = wait_command("quick", lambda q: q["clipboard"], 3, "the copied video")
     check("a real click on a video's copy button puts the file on the clipboard",
           [os.path.normcase(p) for p in q["clipboard"]] == [os.path.normcase(shots[0][0])], str(q["clipboard"]))
-    index = next(i for i, shot in enumerate(shots) if shot[2] == "saved")
-    must_be_front(window, "ET-Notes")
-    click_at(q["boxes"][index]["copy"], window, "a picture's copy button")
-    q = wait_command("quick", lambda q: q["clipboard_image"][0] > 0, 3, "the copied picture")
-    check("... and a picture's copy button the file and the picture itself",
-          q["clipboard_image"] == shots[index][3:5] and len(q["clipboard"]) == 1, f"{q['clipboard_image']}")
 
     # Its delete button: into the Recycle Bin
     index = next(i for i, shot in enumerate(shots) if shot[1] == "gif")
@@ -1438,6 +1545,15 @@ def check_quick_view(real_running: bool) -> list[str]:
     check("a real click on delete moves the file to the Recycle Bin, and the row goes",
           not gif.exists() and len(q["trashed"]) == 1 and Path(q["trashed"][0]).exists()
           and "$recycle.bin" in q["trashed"][0].lower(), f"{gif.exists()} {q['trashed']}")
+
+    # A picture's copy button: a file and a picture (now, as a small screen only shows the first rows)
+    shots = q["shots"]
+    index = next(i for i, shot in enumerate(shots) if shot[2] == "saved")
+    must_be_front(window, "ET-Notes")
+    click_at(q["boxes"][index]["copy"], window, "a picture's copy button")
+    q = wait_command("quick", lambda q: q["clipboard_image"][0] > 0, 3, "the copied picture")
+    check("a picture's copy button gives the file and the picture itself",
+          q["clipboard_image"] == shots[index][3:5] and len(q["clipboard"]) == 1, f"{q['clipboard_image']}")
 
     # The picture type from the ⋯ menu; draw mode then saves a JPG (on the white board)
     command("menu_do Picture type>JPG – small file, same look")
@@ -1757,6 +1873,12 @@ def main() -> int:
             wait_for(lambda s: not s["visible"], 3, "ET-Notes to hide")
             check_wheel_and_text()
             raise Done
+        if ONLY == "recording":
+            command("hide")
+            wait_for(lambda s: not s["visible"], 3, "ET-Notes to hide")
+            notepad, pad = open_notepad()
+            check_recording(pad)
+            raise Done
         formats = (command("image_formats") or {}).get("formats", [])
         check("pasted pictures can be PNG, JPEG, GIF, WebP and BMP",
               all(f in formats for f in ("png", "jpeg", "gif", "webp", "bmp")), ", ".join(formats))
@@ -1779,15 +1901,7 @@ def main() -> int:
         command(f"grab {OUT / 'typed.png'}")
 
         # 2. The shortcut over another program, again to close; Esc hides
-        notepad = subprocess.Popen(["notepad.exe"])
-        end = time.time() + 10
-        pad = 0
-        while time.time() < end and not pad:
-            pad = next(iter(windows_of(notepad.pid)), 0)
-            time.sleep(0.1)
-        if not pad:
-            raise Stop("Notepad didn't open")
-        time.sleep(0.5)
+        notepad, pad = open_notepad()
         if not winkeys.focus_window(pad, 2.0):
             raise Stop("couldn't bring Notepad to the front")
         must_be_front(pad, "Notepad")

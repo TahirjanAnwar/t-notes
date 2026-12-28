@@ -1,7 +1,7 @@
 """Checks draw mode (draw.py) without touching the real screen: a hidden draw window on a made-up screen, worked
 with made-up mouse and key events. It checks the tools, undo and redo, the eraser, the boards, the laser, pasting,
-moving, resizing and deleting pictures, copy, save (PNG, JPG or the smaller one: the save button's right-click
-menu), the area (copy or save one part; its button turns it off again), the mouse button (it clears everything; the
+moving, resizing and deleting (lines, shapes, texts and pictures), copy, save (PNG, JPG or the smaller one: the save
+button's right-click menu), the area (copy or save one part; its button turns it off again), the mouse button (it clears everything; the
 bar stays over the screen; drawing again pictures the screen anew), the house button (the drawing stays), the box
 button that is held for round corners, the colours' and the laser's wheel, the language sign at a text, recording a
 video and a GIF (3, 2, 1, the stop button and its time, the bar kept out of the recording, Esc, closing; the frames
@@ -10,11 +10,11 @@ remembered for next time. It also leaves pictures of the tool bar and the area (
 in test-output\\draw, to look at. Its copies are marked private (a real ET-Notes doesn't keep them), and the clipboard
 is put back as it was at the end.
 
-    .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR] [--part drawing|bar|texts|recording|languages]
+    .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR] [--part drawing|moving|bar|texts|recording|languages]
 
-Without --part it does all five, one after the other. The parts don't need each other, so they can also run at the same
-time, each with its own OUT_DIR; only "drawing" uses the clipboard. "bar" is the held box button, the colours and the
-laser; "texts" is the mouse wheel's sizes and text boxes.
+Without --part it does all six, one after the other. The parts don't need each other, so they can also run at the same
+time, each with its own OUT_DIR; only "drawing" uses the clipboard. "moving" is the move tool with lines and shapes;
+"bar" is the held box button, the colours and the laser; "texts" is the mouse wheel's sizes and text boxes.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QS
 from PySide6.QtGui import (QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QImage,  # noqa: E402
                            QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QPixmap, QTextCursor, QWheelEvent)
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 import draw  # noqa: E402
 import pictures  # noqa: E402
@@ -284,8 +284,8 @@ def main() -> int:
     app = QApplication(sys.argv)
     tnotes.apply_palette(app)
     app.setStyleSheet(tnotes.STYLE)
-    parts = {"drawing": check_drawing, "bar": check_bar, "texts": check_texts, "recording": check_recording,
-             "languages": check_languages}
+    parts = {"drawing": check_drawing, "moving": check_moving, "bar": check_bar, "texts": check_texts,
+             "recording": check_recording, "languages": check_languages}
     chosen = [PART] if PART else list(parts)
     original_clipboard = clipboard_copy() if "drawing" in chosen else None
     try:
@@ -1287,6 +1287,250 @@ def hue_near(colour: QColor, hue: float) -> bool:
     return colour.hslSaturationF() > 0.3 and min(away, 360 - away) <= 14
 
 
+def check_moving(app: QApplication) -> None:
+    """The move tool with everything that is drawn: lines, the highlighter, arrows, boxes and circles."""
+    host = Host("en")
+    w = open_window(host, app)
+    ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+    shapes: dict[str, draw.Stroke] = {}
+    clean = w.picture()
+
+    def draw_one(name: str, letter: str, points, width: float = 4.0) -> None:
+        key(w, Qt.Key(ord(letter)), letter.lower())
+        w.sizes["marker" if letter == "H" else "line"] = width
+        drag(w, points)
+        shapes[name] = w.page.items[-1]
+
+    def rect(name: str) -> list[float]:
+        r = shapes[name].rect
+        return [round(v, 2) for v in (r.x(), r.y(), r.width(), r.height())]
+
+    def hover(x: float, y: float):
+        """What the move tool would take there, and the mouse pointer."""
+        mouse(w, QEvent.Type.MouseMove, (x, y), NONE, NONE)
+        return w.hovered, w.state()["cursor"]
+
+    def line_at(x: int, y: int) -> bool:
+        return w.picture().pixelColor(x, y) == shapes["thick"].colour
+
+    def bare(x: int, y: int) -> bool:
+        return w.picture().pixelColor(x, y) == clean.pixelColor(x, y)
+
+    # the thick line that couldn't be moved (the user's own way of trying it, 2026-12-28)
+    draw_one("thick", "P", line((200, 300), (900, 270), 30), 36)
+    draw_one("thin", "P", [(300 + 5 * i, 450 + 30 * ((i // 10) % 2)) for i in range(61)])
+    draw_one("marker", "H", line((200, 600), (560, 600)), 30)
+    draw_one("arrow", "A", line((1000, 300), (1200, 200)), 8)
+    draw_one("box", "R", line((1000, 400), (1300, 560)))
+    w.set_box("rbox")
+    drag(w, line((700, 620), (900, 800)))
+    shapes["rbox"] = w.page.items[-1]
+    draw_one("circle", "C", line((1100, 640), (1400, 840)))
+    everything = {name: rect(name) for name in shapes}
+    key(w, Qt.Key.Key_M, "m")
+    tip = w.bar.tools["move"].toolTip()
+    check("the move button's tip says that it moves lines and shapes too", "lines" in tip and "shapes" in tip, tip)
+    found, pointer = hover(560, 285)
+    check("the mouse over a line becomes a hand, and the line gets a frame", found is shapes["thick"]
+          and pointer == "OpenHandCursor", f"{found and found.kind} {pointer}")
+    mouse(w, QEvent.Type.MouseButtonPress, (560, 285), LEFT, LEFT)
+    for point in line((560, 285), (440, 245)):
+        mouse(w, QEvent.Type.MouseMove, point, NONE, LEFT)
+    held = w.state()["cursor"]
+    mouse(w, QEvent.Type.MouseButtonRelease, (440, 245), LEFT, NONE)
+    x, y, width, height = everything["thick"]
+    check("dragging a line moves it with the mouse, as it is", rect("thick") == [x - 120, y - 40, width, height]
+          and line_at(85, 260) and line_at(440, 250) and bare(895, 271) and held == "ClosedHandCursor",
+          f"{everything['thick']} -> {rect('thick')} {held}")
+    check("... and leaves everything else where it was", all(rect(name) == everything[name] for name in shapes
+                                                             if name != "thick"))
+    check("... it is chosen then, with a frame", w.selected is shapes["thick"] and w.state()["selected"] == [
+        round(v, 1) for v in rect("thick")], str(w.state()["selected"]))
+    w.snapshot().save(str(OUT / "moved-line.png"))
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("Ctrl+Z puts it back exactly", rect("thick") == everything["thick"] and line_at(895, 271) and bare(85, 260))
+    key(w, Qt.Key.Key_Y, "", ctrl)
+    check("... and Ctrl+Y moves it again", rect("thick") == [x - 120, y - 40, width, height])
+    key(w, Qt.Key.Key_Z, "", ctrl)
+
+    # every kind, each taken at its line
+    grabs = {"thin": (320, 450), "marker": (380, 603), "arrow": (1080, 260), "box": (1150, 400), "rbox": (700, 700),
+             "circle": (1250, 640)}
+    wrong = []
+    for name, (gx, gy) in grabs.items():
+        steps = len(w.page.undo)
+        drag(w, line((gx, gy), (gx + 37, gy - 22)))
+        x, y, width, height = everything[name]
+        if rect(name) != [round(x + 37, 2), round(y - 22, 2), width, height] or len(w.page.undo) != steps + 1:
+            wrong.append(f"{name}: {everything[name]} -> {rect(name)}")
+        key(w, Qt.Key.Key_Z, "", ctrl)
+        if any(rect(other) != everything[other] for other in shapes):
+            wrong.append(f"{name}: not back after Ctrl+Z")
+    check("pen, highlighter, arrow, box, round box and circle all move, one step for Ctrl+Z each", not wrong,
+          "; ".join(wrong) or ", ".join(grabs))
+
+    # what is taken where
+    w.selected = None
+    check("a thin line is taken from close beside it too, but not from further away",
+          hover(322, 443)[0] is shapes["thin"] and hover(322, 430) == (None, "ArrowCursor"))
+    check("an empty box or circle also moves from inside; beside everything there is nothing to take",
+          hover(1200, 480)[0] is shapes["box"] and hover(800, 700)[0] is shapes["rbox"]
+          and hover(1250, 740)[0] is shapes["circle"] and hover(60, 860) == (None, "ArrowCursor"))
+    draw_one("small", "R", line((1050, 440), (1150, 520)))
+    draw_one("inside", "P", line((1080, 480), (1120, 480)))
+    key(w, Qt.Key.Key_M, "m")
+    check("of a box in a box the inner one is taken, and of a line in it the line", hover(1070, 460)[0] is shapes["small"]
+          and hover(1100, 480)[0] is shapes["inside"] and hover(1250, 480)[0] is shapes["box"])
+    drag(w, [(1150, 400)])
+    check("... also when the outer one was just moved", w.selected is shapes["box"] and hover(1070, 460)[0] is
+          shapes["small"] and hover(1250, 480)[0] is shapes["box"])
+    for _ in range(2):
+        key(w, Qt.Key.Key_Z, "", ctrl)
+    drag(w, [(60, 860)])
+    drag(w, [(320, 450)])
+    lies = shapes["thin"].rect.center()                      # in its frame, between its two levels
+    check("what is chosen can be dragged anywhere in its frame", w.selected is shapes["thin"]
+          and not shapes["thin"].touches(QPointF(330, 465), 8) and hover(330, 465)[0] is shapes["thin"], str(lies))
+    drag(w, [(60, 860)])
+    check("a click beside everything lets it go", w.selected is None and w.drag is None)
+
+    # pictures and texts on top of lines, and under them
+    green = QImage(300, 200, QImage.Format.Format_RGB32)
+    green.fill(QColor("#2d7d46"))
+    w.add_pictures([green], QPointF(300, 480))                 # covers a part of the thin line
+    drag(w, [(60, 860)])
+    check("a picture on top of a line is taken there, not the line under it", hover(325, 450)[0] is w.page.items[-1]
+          and hover(500, 450)[0] is shapes["thin"])
+    draw_one("over", "P", line((200, 520), (400, 520)))
+    key(w, Qt.Key.Key_M, "m")
+    check("... but a line on top of the picture is", hover(300, 520)[0] is shapes["over"]
+          and hover(300, 526)[0] is shapes["over"] and hover(300, 560)[0] is w.page.items[-2])
+    for _ in range(2):
+        key(w, Qt.Key.Key_Z, "", ctrl)
+    key(w, Qt.Key.Key_T, "t")
+    w.write_at(QPointF(250, 720))
+    w.editor.insertPlainText("Words")
+    w.finish_text()
+    words = w.page.items[-1]
+    middle = words.rect.center()
+    draw_one("strike", "P", line((middle.x() - 60, middle.y()), (middle.x() + 60, middle.y())))
+    key(w, Qt.Key.Key_M, "m")
+    QApplication.sendEvent(w, QMouseEvent(QEvent.Type.MouseButtonDblClick, middle, middle, LEFT, LEFT,
+                                          Qt.KeyboardModifier.NoModifier))
+    mouse(w, QEvent.Type.MouseButtonRelease, (middle.x(), middle.y()), LEFT, NONE)
+    check("a double-click on a line over a text takes the line", w.writing is None and w.selected is shapes["strike"])
+    key(w, Qt.Key.Key_T, "t")
+    drag(w, [(middle.x(), middle.y())])
+    check("the text tool still changes a text that a line goes over", w.writing is words)
+    w.finish_text()
+    for _ in range(2):
+        key(w, Qt.Key.Key_Z, "", ctrl)
+
+    # bigger and smaller
+    def corner(name: str, number: int) -> tuple[float, float]:
+        spot = shapes[name].handles()[number]
+        return spot.x(), spot.y()
+
+    def shape(name: str) -> list[float]:
+        r = shapes[name].path.boundingRect()
+        return [round(v, 1) for v in (r.left(), r.top(), r.right(), r.bottom())]
+
+    def pull(name: str, number: int, by: tuple[float, float], mods=Qt.KeyboardModifier.NoModifier) -> list[float]:
+        """Chooses it, drags one of its handles, and says where the shape is then; Ctrl+Z puts it back."""
+        w.selected = shapes[name]
+        spot = corner(name, number)
+        drag(w, line(spot, (spot[0] + by[0], spot[1] + by[1])), mods=mods)
+        after = shape(name)
+        w.grab()
+        key(w, Qt.Key.Key_Z, "", ctrl)
+        return after
+
+    key(w, Qt.Key.Key_M, "m")
+    check("a corner makes a box wider and higher as you like; the other corner stays",
+          pull("box", 2, (60, -40)) == [1000, 400, 1360, 520] and pull("box", 0, (-50, 30)) == [950, 430, 1300, 560]
+          and pull("rbox", 1, (30, -20)) == [700, 600, 930, 800], f"{shape('box')} {pull('box', 2, (60, -40))}")
+    check("... a circle too, and also past its other side", pull("circle", 3, (-100, 20)) == [1000, 640, 1400, 860]
+          and pull("circle", 2, (-400, 0)) == [1000, 640, 1100, 840], str(pull("circle", 2, (-400, 0))))
+    left, top, right, bottom = pull("box", 2, (60, 0), shift)
+    round_ = pull("circle", 2, (0, 50), shift)
+    check("Shift makes a box square and a circle round", (left, top) == (1000, 400) and right - left == bottom - top == 360
+          and round_[2] - round_[0] == round_[3] - round_[1], f"{right - left} x {bottom - top}, {round_}")
+    before = shape("thin")
+    after = pull("thin", 2, (300, 30))
+    check("a pen line keeps its shape", after[:2] == before[:2] and after[2] > before[2] + 200 and abs(
+        (after[2] - after[0]) / (after[3] - after[1]) - (before[2] - before[0]) / (before[3] - before[1])) < 0.2,
+          f"{before} -> {after}")
+    flat = pull("marker", 2, (5, 60))
+    check("... and a flat one doesn't jump when the mouse goes down", abs(flat[2] - 560) < 15, f"{shape('marker')} -> {flat}")
+    check("it can't get so small that it is lost", pull("thin", 2, (-900, -200))[2] - before[0] > 8
+          and pull("box", 2, (-300, -160))[2:] != [1000, 400])
+    w.selected = shapes["arrow"]
+    ends = [(round(p.x()), round(p.y())) for p in shapes["arrow"].handles()]
+    pointer = hover(*ends[1])[1]
+    check("an arrow has a handle at each end", ends == [(1000, 300), (1200, 200)] and pointer == "CrossCursor",
+          f"{ends} {pointer}")
+    drag(w, line(ends[1], (1240, 330)))
+    drag(w, line(ends[0], (980, 330)))
+    points = [(p.x(), p.y()) for p in shapes["arrow"].points]
+    check("... each end moves alone, and the head stays at the front", points == [(980, 330), (1240, 330)]
+          and shapes["arrow"].head.containsPoint(QPointF(1230, 330), Qt.FillRule.OddEvenFill), str(points))
+    w.snapshot().save(str(OUT / "chosen-arrow.png"))
+    drag(w, line((1240, 330), (1200, 120)), mods=shift)
+    end = shapes["arrow"].points[1]
+    check("... with Shift straight, or at half a right angle", abs((end.x() - 980) - (330 - end.y())) < 0.01, str(end))
+    for _ in range(3):
+        key(w, Qt.Key.Key_Z, "", ctrl)
+    check("Ctrl+Z takes it all back", all(rect(name) == everything[name] for name in everything))
+
+    # dots, deleting, the eraser, mouse mode
+    draw_one("dot", "P", [(60, 60)], 20)
+    key(w, Qt.Key.Key_M, "m")
+    drag(w, line((60, 60), (90, 100)))
+    check("a dot moves, and has nothing to resize", shapes["dot"].points == [QPointF(90, 100)]
+          and shapes["dot"].handles() == [] and w.selected is shapes["dot"])
+    draw_one("tiny", "P", [(60, 300), (62, 301), (64, 300)])
+    draw_one("little arrow", "A", line((60, 400), (72, 400)))
+    key(w, Qt.Key.Key_M, "m")
+    moves = []
+    for name, spot in (("tiny", (62, 301)), ("little arrow", (66, 400))):
+        first = shapes[name].points[0]
+        for turn in range(3):
+            drag(w, line((spot[0] + 50 * turn, spot[1] + 20 * turn), (spot[0] + 50 * turn + 50, spot[1] + 20 * turn + 20)))
+        moves.append(shapes[name].points[0] - first)
+    check("tiny things move again and again (their handles don't get in the way)", moves == [QPointF(150, 60)] * 2, str(moves))
+    x, y = corner("tiny", 2)
+    grown = pull("tiny", 2, (40, 40))
+    check("... and still get bigger at a corner", grown[2] - grown[0] > 30 and hover(x, y) == (None, "SizeFDiagCursor"),
+          f"{grown} {hover(x, y)}")
+    for _ in range(8):
+        key(w, Qt.Key.Key_Z, "", ctrl)
+    w.selected = shapes["dot"]
+    count = len(items(w))
+    key(w, Qt.Key.Key_Delete)
+    check("Delete takes only the chosen line away", len(items(w)) == count - 1 and shapes["dot"] not in w.page.items)
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("... and Ctrl+Z brings it back", shapes["dot"] in w.page.items and len(items(w)) == count)
+    drag(w, line((560, 285), (560, 85)))
+    key(w, Qt.Key.Key_E, "e")
+    drag(w, line((700, 240), (700, 320)))
+    there = shapes["thick"] in w.page.items
+    drag(w, line((700, 40), (700, 120)))
+    check("the eraser finds a line where it is now, not where it was", there and shapes["thick"] not in w.page.items)
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    w.go_home()
+    check("mouse mode shows the line where it was moved to", reddish(w.ink.picture().pixelColor(700, 79))
+          and w.ink.picture().pixelColor(700, 279).alpha() == 0)
+    w.bar.tools["move"].click()
+    settle(app, 0.4)
+    drag(w, line((560, 85), (560, 185)))
+    check("the move button in mouse mode draws again, and the line moves", not w.mouse_mode and w.tool == "move"
+          and rect("thick") == [everything["thick"][0], everything["thick"][1] - 100, *everything["thick"][2:]],
+          f"{w.mouse_mode} {w.tool} {rect('thick')}")
+    key(w, Qt.Key.Key_Escape)
+    check("Esc lets go of the line first", w.selected is None and w.isVisible())
+    w.finish()
+
+
 def check_bar(app: QApplication) -> None:
     """The box button that is held for its other shape, the colours that the wheel makes lighter or darker, and the
     laser's colour."""
@@ -1576,7 +1820,17 @@ def check_recording(app: QApplication) -> None:
           state["crop"] == [600.0, 200.0, 401.0, 301.0] and state["crop_bar"] is None
           and (state["bar_kept_out"] or QGuiApplication.platformName() == "offscreen")      # (no real windows)
           and not w.ink.toast.isVisible(), f"{state['crop']} {state['crop_bar']} kept out {state['bar_kept_out']}")
+    class QTipLabel(QLabel):                                 # as Qt's own (a real tip would show on the real screen)
+        pass
+
+    tip = QTipLabel("a tip")
+    tip.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+    tip.show()
     w._rec_timer.setInterval(80)                             # the checks don't wait whole seconds for 3, 2, 1
+    w.rec_count = 1
+    w._count_down()
+    check("just before it records, a tip that shows is away at once, and no new one can come",
+          w.recording() == "countdown" and not tip.isVisible() and not w.state()["tips"], w.recording())
     # (the recorder's thread says "recording" first; draw mode hears it a moment later, through Qt's event loop)
     wait_for(app, lambda: rec.phase == "recording" and w.state()["recording"] == "recording"
              and not w.state()["tips"], 5)
@@ -1588,10 +1842,13 @@ def check_recording(app: QApplication) -> None:
     settle(app, 1.2)
     check("... the time goes on", w.state()["rec_buttons"]["record"][0] == "0:01",
           str(w.state()["rec_buttons"]["record"]))
-    frames = rec.frames
+    frames, kept_out = rec.frames, record.kept_out(bar)
     bar.tools["pen"].click()                                 # drawing again, while recording
     settle(app, 0.05)
-    check("a pen draws again (on a new picture of the screen); meanwhile the recording keeps its last picture",
+    check("a pen clicked while recording: the bar stays where it is (after hiding it Windows 10 records a black box)",
+          bar.isVisible() == kept_out and (kept_out or QGuiApplication.platformName() == "offscreen"),
+          f"{bar.isVisible()} {kept_out}")
+    check("... it draws again, on a new picture of the screen; meanwhile the recording keeps its last picture",
           w.state()["returning"] and rec._hold_until > time.perf_counter())
     settle(app, 0.5)
     check("... and the recording goes on", rec.phase == "recording" and rec.frames > frames and not w.mouse_mode

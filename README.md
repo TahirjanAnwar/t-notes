@@ -62,9 +62,12 @@ The screen holds still and you draw on it. **Esc** ends it.
 ![Draw mode](docs/screenshot-draw.png)
 
 - **Tools**: pen, highlighter, laser pen (its line fades away), arrow, box, circle, text box, eraser, and move (the
-  tapping finger) for pictures and texts.
+  tapping finger).
   Shift keeps an arrow level (or at 45°), a box square and a circle round. Dragging with the right mouse button rubs
   out.
+- **Move**: click the tapping finger (or press M) and drag anything you drew, wrote or pasted: a line at the line itself,
+  an empty box or circle also from inside. Drag a corner to make it bigger or smaller (an arrow: one of its ends), and
+  press Delete to remove it.
 - **Round corners**: hold the box button down (or right-click it), and click the box with round corners below it. The
   button then draws those; hold it again for the square one.
 - **Colours**: red, yellow, green, blue, white and black. Turn the mouse wheel over a colour to make it lighter or
@@ -110,12 +113,12 @@ The screen holds still and you draw on it. **Esc** ends it.
 
 | Key | | Key | |
 |---|---|---|---|
-| P | pen | M | move pictures and texts |
+| P | pen | M | move anything on the page |
 | H | highlighter | S | area: copy or save only one part (again: off) |
 | L | laser pen (wheel: its colour) | 1 to 6 | colours |
 | A | arrow | W / K | white / black board |
 | R | box | Ctrl+C / Ctrl+S | copy / save as a picture |
-| C | circle | Delete | remove the chosen picture or text |
+| C | circle | Delete | remove what the move tool chose |
 | T | text box | wheel, + / − | bigger or smaller |
 | E | eraser | Esc | end draw mode (also the ✕ button) |
 
@@ -244,14 +247,14 @@ Checks:
 
 - `check_store.py`: the data part (tasks, notes, codes, clipboard, Quick view's list, PIN lock)
 - `check_draw.py`: draw mode on a made-up screen: every tool, the wheel's sizes, the colours' and the laser's wheel, the
-  held box button, text boxes and their language sign, undo, the boards, pasting, moving and resizing pictures, copy and
-  save (PNG, JPG, the smaller one), the area for one part, the mouse and house buttons, recording a video and a GIF
-  (from made-up frames), the keys, the speed with many lines, and its texts in all five languages. `--part` runs one of
-  its five parts, so they can run at the same time
+  held box button, text boxes and their language sign, undo, the boards, pasting, moving and resizing everything on the
+  page, copy and save (PNG, JPG, the smaller one), the area for one part, the mouse and house buttons, recording a video
+  and a GIF (from made-up frames), the keys, the speed with many lines, and its texts in all five languages. `--part`
+  runs one of its six parts, so they can run at the same time
 - `check_app.py`: the real window with real keystrokes and mouse (draw mode too, and its mouse button over Notepad;
-  recording a GIF of the white board and a video inside the test's own Notepad; the note's text size; Quick view's
-  buttons and the Recycle Bin; moving panels, panel windows and workspaces; how the window comes back after an update
-  by itself), in a test copy with its own data. With `--exe` it checks the built `ET-Notes.exe` the same way.
+  recording a GIF of the white board, and a GIF and a video inside the test's own Notepad; the note's text size; Quick
+  view's buttons and the Recycle Bin; moving panels, panel windows and workspaces; how the window comes back after an
+  update by itself), in a test copy with its own data. With `--exe` it checks the built `ET-Notes.exe` the same way.
 - `check_update.py`: the updates for real. A copy of the built `ET-Notes.exe` updates itself from a little server on
   this PC that plays GitHub (a damaged download and a program that doesn't start are refused, a good one waits until
   nobody uses the PC and is swapped in), and a test clone updates itself with `git pull`. Build `dist\ET-Notes.exe`

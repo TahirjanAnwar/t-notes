@@ -127,17 +127,19 @@ MF_VERSION = 0x00020070
 
 def keep_out_of_recordings(window: QWidget, on: bool) -> bool:
     """A window that shows on the screen but not in recordings and screenshots (Windows 10 2004 and newer; on a Mac
-    NSWindowSharingNone). Only for windows that aren't see-through: Windows refuses it for those."""
+    NSWindowSharingNone). Only for windows that aren't see-through: Windows refuses it for those. Needed again each time
+    the window shows again: Windows 10 has it as a black box in recordings then, until this was off and on."""
     if IS_MAC and window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
         import mackeys
         return mackeys.keep_out_of_recordings(int(window.winId()), on)
     if not IS_WINDOWS or not window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
         return False
-    return bool(user32.SetWindowDisplayAffinity(int(window.winId()), WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE))
+    done = user32.SetWindowDisplayAffinity(int(window.winId()), WDA_NONE)
+    return bool(user32.SetWindowDisplayAffinity(int(window.winId()), WDA_EXCLUDEFROMCAPTURE) if on else done)
 
 
 def kept_out(window: QWidget) -> bool:
-    """Is the window kept out of recordings now (for the tests)?"""
+    """Is the window kept out of recordings now?"""
     if IS_MAC and window.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
         import mackeys
         return mackeys.kept_out(int(window.winId()))

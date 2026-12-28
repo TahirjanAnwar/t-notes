@@ -129,7 +129,7 @@
   "draw_shade": "Mouse wheel: lighter or darker",
   "draw_hue": "Mouse wheel: another colour",
   "draw_eraser": "Eraser (or drag with the right mouse button)",
-  "draw_move": "Move pictures and texts (drag a corner to resize)",
+  "draw_move": "Move lines, shapes, texts and pictures (drag a corner to resize)",
   "draw_crop": "Area: copy or save only one part",
   "draw_crop_off": "Press again: off",
   "draw_red": "Red",

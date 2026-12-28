@@ -1,12 +1,8 @@
-What's new in 1.9.0:
-- New versions now install themselves when you aren't using the computer, without a click (not on a Mac)
-- Draw mode's mouse button now clears the screen: everything you drew or wrote goes away. Undo brings it back
-- The area (crop) button is a switch: press it again and the area is gone. An old area never comes back by itself any more
-- Turn the mouse wheel over a colour of the bar to make that colour lighter or darker
-- With the laser pointer, the mouse wheel changes its colour
-- Hold the box button down: below it comes a box with round corners, to choose
-- While you type a text, a small sign shows your keyboard's language. Click it, or press Ctrl+Space, to change it (Windows)
-- The move tool has a new icon: a tapping finger
+What's new in 1.9.1:
+- Draw mode's move tool now moves everything you draw: lines, arrows, boxes and circles too, not only texts and pictures
+- Drag a corner of a line or shape to make it bigger or smaller (an arrow: one of its ends). Delete removes the chosen one
+- Recordings: clicking a tool while recording no longer leaves a black box where the bar is (Windows 10)
+- Recordings no longer start with the tip of a button in them
 
 **Draw mode** opens with **Ctrl+Alt+D** (on a Mac **⌘⌥D**). The mouse button is the first one after the colours. To keep your drawing while you use your other windows, click the house button instead: it opens ET-Notes and leaves the drawing on the screen.
 

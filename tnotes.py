@@ -51,7 +51,7 @@ APP_NAME = "ET-Notes"
 OLD_NAME = "T-Notes"              # the name until 1.6.0: the data folder and the start-with-Windows entry keep it
 STARTER = "T-Notes.exe"           # a copy from GitHub: the small starter setup.cmd builds (setup.cmd, launcher/)
 APP_ID = "TProduction.TNotes"
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 IS_WINDOWS = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built ET-Notes.exe / ET-Notes.app (tnotes.spec)
