@@ -168,18 +168,25 @@ For a copy you can change: you need [Python 3.12](https://www.python.org/downloa
 
 ## Updates
 
-ET-Notes looks for a new version on GitHub when it starts, and every 6 hours after that.
+New versions install themselves (on Windows, from version 1.9.0):
 
-- **When it starts**, it installs a new version by itself (on Windows, from version 1.8.0): it downloads the new
-  `ET-Notes.exe`, checks it, puts it in place of the old one and starts again.
-- **Later**, and on a Mac, a blue **Update** button shows up at the top of the window, with a message. Click it, then
-  **Install update** (on a Mac it opens the download page).
+- ET-Notes looks for a new version on GitHub when it starts, and every hour after that.
+- It downloads the new `ET-Notes.exe` in the background, checks it, and starts it once out of sight. A new version that
+  doesn't start on your PC isn't used.
+- Then it waits until you aren't using the computer: nobody has touched the keyboard and the mouse for 30 seconds
+  (5 minutes when ET-Notes' window is open), nothing is half typed, and draw mode is closed. Then it restarts, and its
+  window comes back where it was.
+- Until then a blue **Restart** button is at the top of the window: with it you don't have to wait.
+
+**On a Mac** you do it yourself: a message and a blue **Update** button tell you about a new version, and the button
+opens the download page.
 
 Your notes, codes and settings stay as they are.
-You can also look yourself: ⋯ menu → **Check for updates**.
+You can also look yourself: ⋯ menu → **Check for updates**. It shows what is new.
 The check only asks GitHub which version is the newest: nothing about you or your notes is sent.
 
-A copy from GitHub (with Python) updates itself the same way, with `git pull`.
+A copy from GitHub (with Python) updates itself the same way, with `git pull`: every new commit on GitHub, not only the
+releases.
 
 A `T-Notes.exe` from before the new name updates itself the same way and keeps its file name; it is ET-Notes inside.
 Version 1.0.0 doesn't have the button yet. To get the new version once by hand: quit it (⋯ menu → **Quit**),
@@ -245,9 +252,10 @@ Checks:
   recording a GIF of the white board and a video inside the test's own Notepad; the note's text size; Quick view's
   buttons and the Recycle Bin; moving panels, panel windows and workspaces), in a test copy with its own data. With
   `--exe` it checks the built `ET-Notes.exe` the same way.
-- `check_update.py`: the update button for real. A copy of the built `ET-Notes.exe` updates itself from a little
-  server on this PC that plays GitHub (a damaged download is refused, a good one is swapped in), and a test clone
-  updates itself with `git pull`. Build `dist\ET-Notes.exe` first.
+- `check_update.py`: the updates for real. A copy of the built `ET-Notes.exe` updates itself from a little server on
+  this PC that plays GitHub (a damaged download and a program that doesn't start are refused, a good one waits until
+  nobody uses the PC and is swapped in), and a test clone updates itself with `git pull`. Build `dist\ET-Notes.exe`
+  first.
 - `tnotes.py --screenshot DIR` with `T_NOTES_HOME` set: pictures of the window in every language, and of draw mode,
   with sample data
 - `check_mac.py` (on a Mac; GitHub runs it before each Mac build): the shortcuts, the Keychain lock, the login item,

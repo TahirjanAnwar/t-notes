@@ -1,22 +1,25 @@
-"""Checks ET-Notes' update button for real, without GitHub and without touching the real ET-Notes.
+"""Checks ET-Notes' updates for real, without GitHub and without touching the real ET-Notes.
 
 1. The built exe: a copy of dist\\ET-Notes.exe runs in a test folder (named T-Notes.exe, as a copy from before the
    new name is), and a little server on this PC plays GitHub with a release whose exe is called ET-Notes.exe.
    It offers version 9.9.9: these sources with only the version changed, built like dist\\ET-Notes.exe.
-   - with a wrong checksum nothing is swapped: the exe stays as it was, and ET-Notes says so
-   - with the right checksum ET-Notes downloads it, swaps itself and restarts as 9.9.9; the old exe gets deleted
+   - with a wrong checksum nothing is swapped: the exe stays as it was, and ET-Notes only says so when someone asked
+   - neither is something that isn't a program
+   - with the right checksum ET-Notes downloads it by itself, waits while the PC is used or something is half typed,
+     swaps itself and restarts as 9.9.9; the old exe gets deleted, and the same release isn't installed once more
 2. A copy from GitHub: a test clone (of a test repository made from these files) that is one commit behind,
    started through its own T-Notes.exe starter.
-   - it finds the new commit, asks, pulls it and restarts
-   - after a git pull from outside it offers a restart
+   - it pulls a new commit by itself, waits until nobody uses the PC and restarts, its window where it was
+   - asked for, it shows what is new first; after a git pull from outside it restarts too
+   - a new version that doesn't start is taken back, and changes made by hand in the folder stay
    - when an update changes the starter's code, the starter is built again
 
-    .venv\\Scripts\\python.exe tools\\check_update.py [--skip-exe] [--skip-git]
+    .venv\\Scripts\\python.exe tools\\check_update.py [--skip-exe] [--skip-git] [--idle SECONDS]
 
 The exe part builds the 9.9.9 test exe first (a minute or two, then it is reused until the sources change). The two
 parts don't need each other: with --skip-git in one window and --skip-exe in another they can run at the same time.
-Test windows and questions pop up for a moment while it runs. It never touches the real ET-Notes data, the
-start-with-Windows list or dist\\ET-Notes.exe.
+Test windows and questions pop up for a moment while it runs, each when nobody has typed for --idle seconds (3). It
+never touches the real ET-Notes data, the start-with-Windows list or dist\\ET-Notes.exe.
 """
 from __future__ import annotations
 
@@ -44,6 +47,7 @@ from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtNetwork import QLocalSocket  # noqa: E402
 
 ARGS = sys.argv[1:]
+IDLE = float(ARGS[ARGS.index("--idle") + 1]) if "--idle" in ARGS else 3.0
 OUT = ROOT / "test-output" / "update"
 REAL_HOME = Path(os.environ.get("APPDATA") or Path.home()) / "T-Notes"
 PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
@@ -122,14 +126,14 @@ class LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
 
 
-def wait_until_idle(seconds: float = 3, limit: float = 120) -> None:
+def wait_until_idle() -> None:
     """Test windows come to the front: wait until nobody types, so no keystroke lands in them."""
     info = LASTINPUTINFO()
     info.cbSize = ctypes.sizeof(info)
-    end = time.time() + limit
+    end = time.time() + max(120, IDLE * 10)
     while True:
         user32.GetLastInputInfo(ctypes.byref(info))
-        if (kernel32.GetTickCount() - info.dwTime) / 1000 >= seconds:
+        if (kernel32.GetTickCount() - info.dwTime) / 1000 >= IDLE:
             return
         if time.time() > end:
             raise Stop("the keyboard or mouse kept being used; try again later")
@@ -217,6 +221,7 @@ class TestCopy:
                                                         "language": "en"}),
                                             encoding="utf-8")
         self.home = home
+        self.checks = 0
         self.env = dict(os.environ, T_NOTES_HOME=str(home), T_NOTES_TEST="1", **env)
         self.server = "T-Notes-" + hashlib.sha1(f"{getpass.getuser()}|{home}".lower().encode()).hexdigest()[:12]
 
@@ -231,10 +236,10 @@ class TestCopy:
         socket.write((line + "\n").encode("utf-8"))
         socket.flush()
         socket.waitForBytesWritten(timeout_ms)
-        data, end = b"", time.time() + timeout_ms / 1000
+        data, end = bytes(socket.readAll()), time.time() + timeout_ms / 1000      # (a fast answer is here already)
         while not data.endswith(b"\n") and time.time() < end:
-            if socket.waitForReadyRead(100):
-                data += bytes(socket.readAll())
+            socket.waitForReadyRead(100)
+            data += bytes(socket.readAll())
         socket.disconnectFromServer()
         return json.loads(data.decode("utf-8")) if data.strip() else None
 
@@ -248,8 +253,22 @@ class TestCopy:
             except (ConnectionError, ValueError):
                 pass
             time.sleep(0.2)
-        shown = {k: last.get(k) for k in ("pid", "version", "update", "checking", "dialogs")} if last else None
+        shown = {k: last.get(k) for k in ("pid", "version", "update", "checking", "quiet", "dialogs")} if last else None
         raise Stop(f"timed out waiting for: {what} (last state: {json.dumps(shown, ensure_ascii=False)[:400]})")
+
+    def check_by_itself(self, timeout: float = 120) -> dict:
+        """The check of every hour, which nobody asked for, and what ET-Notes then does by itself."""
+        self.checks += 1
+        self.command("update_check quiet")
+        return self.wait_for(lambda s: not s["checking"] and s["update"] != "installing", timeout, "a check by itself")
+
+    def idle(self, seconds: float) -> None:
+        """Lets ET-Notes think that nobody has touched the keyboard and the mouse for so long."""
+        self.command(f"pretend_idle {seconds}")
+
+    def restarted(self, pid: int, what: str, timeout: float = 90) -> dict:
+        """The state of the copy that took over from the one with this pid."""
+        return self.wait_for(lambda s: s["pid"] != pid, timeout, what)
 
     def log(self) -> str:
         path = self.home / "t-notes.log"
@@ -266,7 +285,8 @@ class TestCopy:
             subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
 
     def no_errors(self) -> None:
-        problems = [line for line in self.log().splitlines() if "Traceback" in line or "Error" in line]
+        problems = [line for line in self.log().splitlines() if ("Traceback" in line or "Error" in line)
+                    and "update failed" not in line]                      # (those are the tests' own bad versions)
         check("no errors in the log", not problems, "; ".join(problems[:3]))
 
 
@@ -307,10 +327,7 @@ def build_test_exe(work: Path) -> Path:
 class FakeGitHub:
     """Answers like GitHub's "latest release" (GET /latest) and serves the exe (GET /ET-Notes.exe), on 127.0.0.1."""
 
-    def __init__(self, exe: Path):
-        self.data = exe.read_bytes()
-        self.digest = "sha256:" + hashlib.sha256(self.data).hexdigest()
-        self.sent_digest = self.digest
+    def __init__(self):
         self.requests: list[str] = []
         owner = self
 
@@ -337,10 +354,18 @@ class FakeGitHub:
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def offer(self, tag: str, data: bytes, digest: str = "") -> None:
+        """The newest release from now on; digest: a wrong checksum."""
+        self.tag, self.data = tag, data
+        self.digest = "sha256:" + (digest or hashlib.sha256(data).hexdigest())
+
+    def downloads(self) -> int:
+        return self.requests.count("/ET-Notes.exe")
+
     def release(self) -> dict:
-        return {"tag_name": "v9.9.9", "html_url": self.base + "/release", "draft": False, "prerelease": False,
+        return {"tag_name": self.tag, "html_url": self.base + "/release", "draft": False, "prerelease": False,
                 "body": "What's new in 9.9.9:\n- A test version\n- Made by tools/check_update.py\n\nDownload ...",
-                "assets": [{"name": "ET-Notes.exe", "size": len(self.data), "digest": self.sent_digest,
+                "assets": [{"name": "ET-Notes.exe", "size": len(self.data), "digest": self.digest,
                             "browser_download_url": self.base + "/ET-Notes.exe", "state": "uploaded"}]}
 
     def close(self) -> None:
@@ -363,54 +388,89 @@ def check_exe() -> None:
     installed = folder / "T-Notes.exe"
     shutil.copy2(DIST_EXE, installed)
     dist_sha, test_sha = sha256(DIST_EXE), sha256(test_exe)
-    github = FakeGitHub(test_exe)
-    github.sent_digest = "sha256:" + "0" * 64
+    github = FakeGitHub()
+    github.offer("v9.9.9", test_exe.read_bytes(), digest="0" * 64)
     copy = TestCopy(work / "home", T_NOTES_UPDATE_URL=github.base + "/latest")
     unpacked_before = unpacked_folders()
     process = copy.start([installed, "--tray"], folder)
+
+    def files() -> list[str]:
+        return sorted(p.name for p in folder.iterdir())
+
+    def unchanged(state: dict) -> bool:
+        """The old version goes on: the same program, and nobody was disturbed."""
+        return state["pid"] == first_pid and sha256(installed) == dist_sha and not state["dialogs"] \
+            and not state["visible"]
+
     try:
         state = copy.wait_for(lambda s: True, 30, "the exe to start")
         check(f"the installed exe runs version {VERSION}", state["version"] == VERSION, state["version"])
         first_pid = state["pid"]
-        copy.command("update_check quiet")
-        state = copy.wait_for(lambda s: s["update"] == "available", 20, "the 9.9.9 release to be found")
-        check("a quiet check finds the new release", True)
-        check("the blue button says Update", state["update_button"] == "Update", state["update_button"])
+        copy.idle(0)                                              # someone uses the computer
 
-        # A damaged download: nothing changes, and ET-Notes says so
+        # A damaged download: by itself nothing changes and nothing pops up; when someone asked, ET-Notes says so
+        for _ in range(4):
+            state = copy.check_by_itself()
+        check("a damaged download is refused, without a word when nobody asked", unchanged(state)
+              and files() == ["T-Notes.exe"], f"{files()} {state['dialogs']}")
+        check("it isn't tried again and again (three times)", github.downloads() == 3, ", ".join(github.requests))
+        check("the blue button says Update", state["update"] == "available" and state["update_button"] == "Update",
+              f"{state['update']}, {state['update_button']}")
         wait_until_idle()
         copy.command("update_install")
         state = copy.wait_for(lambda s: s["dialogs"], 60, "the damaged download to be refused")
         text = state["dialogs"][0]
         check("a damaged download is refused", "damaged" in text and "download page is open" in text, text[:160])
         check("the exe stays as it was", sha256(installed) == dist_sha)
-        check("nothing half-downloaded is left", sorted(p.name for p in folder.iterdir()) == ["T-Notes.exe"],
-              ", ".join(p.name for p in folder.iterdir()))
+        check("nothing half-downloaded is left", files() == ["T-Notes.exe"], ", ".join(files()))
         check("the update can be tried again", state["update"] == "available" and state["pid"] == first_pid)
         copy.command("close_dialogs")
         copy.command("hide")
 
-        # The right download: swap, restart as 9.9.9, the old exe goes away
-        github.sent_digest = github.digest
-        copy.command("update_check quiet")
-        copy.wait_for(lambda s: not s["checking"], 20, "the second check")
-        copy.command("update_install")
-        state = copy.wait_for(lambda s: s["pid"] != first_pid, 90, "ET-Notes to restart after the update")
-        check("the update restarts ET-Notes as version 9.9.9", state["version"] == "9.9.9", state["version"])
+        # The checksum is right, but it isn't a program
+        github.offer("v9.9.10", b"This is no program. " * 300_000)
+        state = copy.check_by_itself()
+        check("a new version that doesn't start isn't used", unchanged(state) and state["update"] == "available"
+              and files() == ["T-Notes.exe"] and copy.log().count("update failed") == 5,
+              f"{state['update']} {files()} {copy.log().splitlines()[-1]}")
+
+        # The right download: it waits until nobody uses the computer; then swap, restart as 9.9.9, the old exe goes
+        github.offer("v9.9.11", test_exe.read_bytes())
+        before = github.downloads()
+        state = copy.check_by_itself()
+        check("a new version is downloaded by itself, and waits while the computer is used", unchanged(state)
+              and state["update"] == "restart" and files() == ["T-Notes.exe", "T-Notes.new.exe"],
+              f"{state['update']} {files()}")
+        check("the blue button says Restart", state["update_button"] == "Restart", state["update_button"])
+        state = copy.check_by_itself()
+        check("the next check doesn't download it again", state["update"] == "restart"
+              and github.downloads() == before + 1, ", ".join(github.requests))
+        copy.command("type_task half typed")
+        copy.idle(3600)
+        time.sleep(3)
+        state = copy.command("state")
+        check("it waits too while a task is half typed", unchanged(state) and not state["quiet"], str(state["quiet"]))
+        copy.command("type_task ")
+        state = copy.restarted(first_pid, "ET-Notes to restart by itself")
+        check("then ET-Notes restarts by itself as version 9.9.9", state["version"] == "9.9.9", state["version"])
         check("the exe file is now version 9.9.9", sha256(installed) == test_sha)
         check("the old copy closed", wait_gone(first_pid, 15))
         check("the new copy stays in the tray, like the old one", not state["visible"])
         check("the new copy knows it was updated", "started after an update, version 9.9.9" in copy.log())
         check("the new copy has no update waiting", state["update"] is None and not state["update_button"])
         end = time.time() + 25
-        while len(list(folder.iterdir())) > 1 and time.time() < end:
+        while len(files()) > 1 and time.time() < end:
             time.sleep(0.5)
-        left = sorted(p.name for p in folder.iterdir())
-        check("the old exe is deleted (only T-Notes.exe is left)", left == ["T-Notes.exe"], ", ".join(left))
-        check("both downloads came from the release's address", github.requests.count("/ET-Notes.exe") == 2,
-              ", ".join(github.requests))
-        check("a test copy never checks by itself", github.requests.count("/latest") == 2,
-              ", ".join(github.requests))
+        check("the old exe is deleted (only T-Notes.exe is left)", files() == ["T-Notes.exe"], ", ".join(files()))
+
+        # The release says 9.9.11, and what came with it is still 9.9.9: installing it again wouldn't help
+        copy.idle(3600)
+        before = github.downloads()
+        state = copy.check_by_itself()
+        check("a release isn't installed a second time by itself", state["update"] == "available"
+              and state["update_button"] == "Update" and github.downloads() == before, ", ".join(github.requests))
+        check("the tests' own checks are the only ones", github.requests.count("/latest") == copy.checks,
+              f"{copy.checks}: {', '.join(github.requests)}")
     except Stop as problem:
         check("exe update run", False, str(problem))
     finally:
@@ -478,16 +538,21 @@ def check_git() -> None:
     _winapi.CreateJunction(str(ROOT / ".venv"), str(app / ".venv"))     # the clone uses the real .venv
     build_starter(app)
     copy = TestCopy(work / "home")
+    program = (src / "tnotes.py").read_bytes()
+    with (app / "store.py").open("a", encoding="utf-8") as f:     # changed by hand, not known to git: it has to stay
+        f.write("# my own line\n")
+
+    def head() -> str:
+        return git(app, "rev-parse", "HEAD")
+
     try:
         copy.start([app / "T-Notes.exe", "--tray"], app).wait(15)  # the starter starts ET-Notes and ends
         state = copy.wait_for(lambda s: s["version_text"] != VERSION, 30, "the test clone to start")
         check("the version line shows the commit", base[:7] in state["version_text"], state["version_text"])
         pid = state["pid"]
+        copy.idle(0)                                              # someone uses the computer
 
-        copy.command("update_check quiet")
-        state = copy.wait_for(lambda s: not s["checking"], 60, "git fetch")
-        check("a quiet check finds the new commit", state["update"] == "available"
-              and state["update_button"] == "Update", f"{state['update']}, {state['update_button']}")
+        # Asked for: it shows what is new first
         wait_until_idle()
         copy.command("update_check")
         state = copy.wait_for(lambda s: s["dialogs"], 30, "the question to install")
@@ -496,39 +561,105 @@ def check_git() -> None:
               text[:160])
         copy.command("close_dialogs")
         copy.command("hide")
-        check("Later keeps the update waiting", copy.command("state")["update"] == "available")
+        state = copy.command("state")
+        check("Later keeps the update waiting", state["update"] == "available" and state["update_button"] == "Update"
+              and head() == base, f"{state['update']}, {state['update_button']}")
 
-        copy.command("update_install")
-        state = copy.wait_for(lambda s: s["pid"] != pid, 60, "ET-Notes to restart after git pull")
-        check("installing pulls the commit and restarts", git(app, "rev-parse", "HEAD") == first)
+        # By itself: pulled at once, and it restarts when nobody uses the computer (30 seconds, its window is hidden)
+        state = copy.check_by_itself()
+        check("a new commit is pulled by itself, and waits while the computer is used", state["pid"] == pid
+              and state["update"] == "restart" and head() == first and not state["dialogs"] and not state["visible"],
+              f"{state['update']} {head()[:7]} {state['dialogs']}")
+        check("the blue button says Restart", state["update_button"] == "Restart", state["update_button"])
+        copy.idle(29)
+        time.sleep(2.5)
+        check("29 seconds aren't enough", copy.command("state")["pid"] == pid)
+        copy.idle(30)
+        state = copy.restarted(pid, "ET-Notes to restart by itself")
+        check("after 30 seconds ET-Notes restarts by itself, still in the tray", not state["visible"]
+              and state["update"] is None, f"{state['visible']} {state['update']}")
         check("the old copy closed", wait_gone(pid, 15))
         check("the new copy knows it was updated", "started after an update" in copy.log())
         pid = state["pid"]
 
-        publish(src, origin, "Test update 2", src / "CHANGES-test.txt", "2\n")
-        git(app, "pull", "-q", "--ff-only")                       # from outside ET-Notes
-        copy.command("update_check quiet")
-        state = copy.wait_for(lambda s: not s["checking"], 60, "the check after a pull from outside")
-        check("after a pull from outside it offers a restart", state["update"] == "restart"
-              and state["update_button"] == "Restart", f"{state['update']}, {state['update_button']}")
+        # With its window open (not in front), an older note in it: five minutes, and all of it comes back
+        copy.idle(0)
+        copy.command("type_note The older note")
+        copy.command("type_note The newer note")
+        copy.command("open_note The older note")
         wait_until_idle()
-        copy.command("update_check")
-        state = copy.wait_for(lambda s: s["dialogs"], 30, "the question to restart")
-        check("asking offers the restart", "A newer version of ET-Notes is installed" in state["dialogs"][0],
-              state["dialogs"][0][:160])
+        copy.command("show_quietly")
+        publish(src, origin, "Test update 2", src / "CHANGES-test.txt", "2\n")
+        state = copy.check_by_itself()
+        copy.idle(299)
+        time.sleep(2.5)
+        check("with its window open 299 seconds aren't enough", state["update"] == "restart"
+              and copy.command("state")["pid"] == pid, str(state["update"]))
+        copy.idle(300)
+        state = copy.restarted(pid, "ET-Notes to restart with its window open")
+        check("after five minutes it restarts, and its window is open again without taking the keys", state["visible"]
+              and not state["minimized"] and state["foreground"] != state["window"],
+              f"{state['visible']} {state['minimized']} {state['foreground'] == state['window']}")
+        check("the same note is open", state["open_note"] == "The older note"
+              and state["notes"] == ["The newer note", "The older note"], f"{state['open_note']} of {state['notes']}")
+        pid = state["pid"]
+
+        # Pulled from outside ET-Notes, and its window minimised
+        copy.idle(0)
+        wait_until_idle()
+        copy.command("show_quietly minimized")
+        publish(src, origin, "Test update 3", src / "CHANGES-test.txt", "3\n")
+        git(app, "pull", "-q", "--ff-only")
+        state = copy.check_by_itself()
+        check("after a pull from outside it waits for a restart too", state["pid"] == pid
+              and state["update"] == "restart" and state["update_button"] == "Restart",
+              f"{state['update']}, {state['update_button']}")
+        copy.idle(30)
+        state = copy.restarted(pid, "ET-Notes to restart after the pull from outside")
+        check("a minimised window counts as hidden, and stays minimised", state["minimized"], str(state["minimized"]))
+        pid = state["pid"]
+        copy.command("hide")
+
+        # A new version that doesn't start: taken back
+        copy.idle(3600)
+        good = head()
+        for name, code in (("isn't Python any more", "this isn't Python\n"),
+                           ("stops while it starts", "")):
+            text = program if code else program.replace(b"        self.settings = Settings(SETTINGS_PATH)",
+                                                        b"        self.settings = Settings(NO_SUCH_NAME)")
+            (src / "tnotes.py").write_bytes(text)
+            broken = publish(src, origin, f"A version that {name}", src / "tnotes.py", code or "# broken\n")
+            state = copy.check_by_itself()
+            check(f"a version that {name} is taken back", state["pid"] == pid and head() == good != broken
+                  and state["update"] == "available" and not state["dialogs"]
+                  and ("SyntaxError" if code else "NameError") in copy.log(),
+                  f"{state['update']} {head()[:7]} {copy.log().splitlines()[-1]}")
+        wait_until_idle()
+        copy.command("update_install")
+        state = copy.wait_for(lambda s: s["dialogs"], 60, "the message that it doesn't start")
+        check("when someone asked, ET-Notes says why", "doesn't start on this computer" in state["dialogs"][0]
+              and "NO_SUCH_NAME" in state["dialogs"][0], state["dialogs"][0][:200])
         copy.command("close_dialogs")
         copy.command("hide")
 
+        # Its repair, with a new starter
+        copy.idle(0)
+        (src / "tnotes.py").write_bytes(program)
         starter_before = sha256(app / "T-Notes.exe")
-        third = publish(src, origin, "Test update 3: the starter", src / "launcher" / "TNotesLauncher.cs",
-                        "// a test change\n")
-        copy.command("update_check quiet")
-        state = copy.wait_for(lambda s: not s["checking"], 60, "the check for the starter change")
-        check("a newer commit on GitHub wins over the restart", state["update"] == "available")
-        copy.command("update_install")
-        state = copy.wait_for(lambda s: s["pid"] != pid, 90, "ET-Notes to restart after the starter change")
-        check("the starter change is pulled and ET-Notes restarts", git(app, "rev-parse", "HEAD") == third)
+        repaired = publish(src, origin, "The repair, and a new starter", src / "launcher" / "TNotesLauncher.cs",
+                           "// a test change\n")
+        state = copy.check_by_itself()
+        check("the repaired version is pulled again", state["update"] == "restart" and head() == repaired,
+              f"{state['update']} {head()[:7]}")
         check("the starter is built again", sha256(app / "T-Notes.exe") != starter_before)
+        wait_until_idle()
+        copy.command("update_check")
+        state = copy.wait_for(lambda s: s["dialogs"], 30, "the question to restart")
+        check("asking offers the restart, and shows what is new", "you can restart it now" in state["dialogs"][0]
+              and "The repair" in state["dialogs"][0], state["dialogs"][0][:300])
+        copy.command("accept_dialogs")
+        state = copy.restarted(pid, "ET-Notes to restart when asked to")
+        check("Restart does it right away, with the window in front", state["visible"], str(state["visible"]))
         check("the old copy closed", wait_gone(pid, 15))
         end = time.time() + 25
         while list(app.glob("T-Notes.old-*.exe")) and time.time() < end:
@@ -536,7 +667,8 @@ def check_git() -> None:
         left = [p.name for p in app.glob("T-Notes.old-*.exe")] + [p.name for p in app.glob("build-new")]
         check("the old starter is deleted, nothing is left over", not left, ", ".join(left))
         changes = git(app, "status", "--porcelain", "--untracked-files=no")
-        check("the update leaves no changes in the clone's files", changes == "", changes[:200])
+        check("the updates changed nothing by hand, and a change made by hand is still there", changes == "M store.py"
+              and (app / "store.py").read_text(encoding="utf-8").endswith("# my own line\n"), changes[:200])
         check("the new starter runs ET-Notes again", copy.command("state")["update"] is None)
     except Stop as problem:
         check("git update run", False, str(problem))

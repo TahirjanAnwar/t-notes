@@ -698,6 +698,16 @@ def short_path(path: Path) -> str:
 
 # ---------------------------------------------------------------- the tool bar
 
+def round_corners(size: QSize, radius: int) -> QRegion:
+    """The shape of a window with round corners, made row by row (a region made from a path cuts them off straight)."""
+    region = QRegion(0, radius, size.width(), size.height() - 2 * radius)
+    for y in range(radius):
+        inset = round(radius - math.sqrt(radius ** 2 - (radius - y - 0.5) ** 2))
+        for row in (y, size.height() - 1 - y):
+            region = region.united(QRect(inset, row, size.width() - 2 * inset, 1))
+    return region
+
+
 class BarWindow(QFrame):
     """A little dark window of its own over the drawing, with round corners: the bar, and what opens under it. It can be
     clicked in mouse mode too, and it never takes the keys from the window that has them."""
@@ -726,9 +736,7 @@ class BarWindow(QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), BAR_RADIUS, BAR_RADIUS)
-        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        self.setMask(round_corners(self.size(), BAR_RADIUS))
 
 
 class HoldButton(QToolButton):

@@ -67,6 +67,18 @@ def focus_window(window_id: int, timeout: float = 0.6) -> bool:
     return bool(app.isActive())
 
 
+def put_behind(window_id: int) -> None:
+    """Puts a window behind the others; the app in front keeps the keys."""
+    window = ns_window(window_id)
+    if window is not None:
+        window.orderBack_(None)
+
+
+def idle_seconds() -> float:
+    """How long nobody has touched the keyboard or the mouse."""
+    return float(Quartz.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF))     # this login, any key or movement
+
+
 def over_everything(window_id: int, level: int = DRAW_LEVEL) -> bool:
     """Draw mode's windows: over the menu bar and the Dock, on every desktop (Space) and over full-screen apps, and
     still shown when another app is in front (mouse mode). Qt sets the level again when it shows a window, so call

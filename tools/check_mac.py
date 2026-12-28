@@ -168,6 +168,10 @@ spin(0.3)
 check("... and an ordinary copy isn't", not mackeys.pasteboard_private())
 QGuiApplication.clipboard().clear()
 
+idle = mackeys.idle_seconds()
+check("how long nobody touched the keyboard and the mouse can be read", isinstance(idle, float) and idle >= 0,
+      f"{idle:.0f} s")
+
 # with real windows: draw mode's level, and keeping a window out of recordings
 if REAL_WINDOWS:
     window = QWidget()
@@ -177,6 +181,8 @@ if REAL_WINDOWS:
     check("a window can go over the menu bar and the Dock", mackeys.over_everything(int(window.winId())))
     check("... and be kept out of recordings", mackeys.keep_out_of_recordings(int(window.winId()), True)
           and mackeys.kept_out(int(window.winId())))
+    mackeys.put_behind(int(window.winId()))
+    check("... and go behind the others", window.isVisible())
     window.close()
 else:
     print("SKIP  real windows (no window server answers here)")

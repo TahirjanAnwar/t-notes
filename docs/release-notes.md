@@ -1,7 +1,7 @@
 What's new in 1.9.0:
+- New versions now install themselves when you aren't using the computer, without a click (not on a Mac)
 - Draw mode's mouse button now clears the screen: everything you drew or wrote goes away. Undo brings it back
-- An old area never comes back by itself any more: the box button starts on a clean screen
-- The area (crop) button is a switch now: press it again, and it is off and the area is gone
+- The area (crop) button is a switch: press it again and the area is gone. An old area never comes back by itself any more
 - Turn the mouse wheel over a colour of the bar to make that colour lighter or darker
 - With the laser pointer, the mouse wheel changes its colour
 - Hold the box button down: below it comes a box with round corners, to choose
@@ -17,7 +17,7 @@ What's new in 1.9.0:
 - Mac with Intel, macOS 10.15 Catalina and newer: `ET-Notes-mac-Intel.dmg`
 - `T-Notes.exe` is the same Windows file under the old name: the Update button of T-Notes 1.1.0 to 1.6.0 uses it.
 
-**You have ET-Notes or T-Notes 1.1.0 or newer on Windows?** It shows a blue **Update** button by itself (or use ⋯ menu → **Check for updates**). Click it, then **Install update**. Everything you wrote stays.
+**You have ET-Notes or T-Notes 1.1.0 or newer on Windows?** It shows a blue **Update** button by itself (or use ⋯ menu → **Check for updates**). Click it, then **Install update**. Everything you wrote stays. From 1.9.0 on, new versions install themselves.
 
 **On a Mac:** open the `.dmg` and drag **ET-Notes** onto **Applications**, in place of the old one. The first time, macOS says it can't check the app, because ET-Notes isn't signed with a paid Apple account: see [On a Mac](https://github.com/TahirjanAnwar/t-notes#on-a-mac).
 

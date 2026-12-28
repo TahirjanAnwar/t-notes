@@ -20,6 +20,8 @@ It waits in the tray (near the clock) and keeps everything on this PC, in %APPDA
 copy each day in backups\\. Run it with  .venv\\Scripts\\pythonw.exe tnotes.py [--tray]; setup.cmd builds the small
 T-Notes.exe launcher and puts it on the desktop and in the Start menu. The ET-Notes.exe for downloads is different:
 tnotes.spec (tools\\build_exe.cmd) packs everything into that one file, so it runs without Python.
+New versions install themselves (see "updates" below). For that ET-Notes starts the new version with --check first, to
+see that it runs here, and then with --updated and where its window was (--tray, --minimized or --behind).
 Test helpers: --screenshot DIR (pictures of the window in every language with sample data; needs T_NOTES_HOME),
 T_NOTES_HOME=DIR (data, settings and log in another folder), T_NOTES_TEST=1 (test commands over the local socket).
 """
@@ -38,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -111,7 +114,7 @@ MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Menlo", "Monaco", "Courier New"]
 DEFAULTS = {"language": "ug", "shortcut": "Ctrl+Alt+N", "keep_copies": True, "clip_limit": 50, "on_top": False,
             "geometry": "", "splits": {}, "expanded": "", "autostart_done": False,
             "draw_shortcut": "Ctrl+Alt+D", "draw": {}, "draw_hint_done": False, "note_zoom": 100,
-            "picture_type": "png", "panels": "", "workspaces": {}, "workspace": ""}
+            "picture_type": "png", "panels": "", "workspaces": {}, "workspace": "", "updated_to": "", "open_note": None}
 NOTE_SIZE = 11.0                  # the text of a note at 100 %
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 10, 500, 10    # Ctrl + the mouse wheel in a note, as in Notepad
 HOTKEY_OPEN, HOTKEY_DRAW = 1, 2            # the two system-wide shortcuts, by their setting
@@ -276,7 +279,11 @@ def set_autostart(on: bool) -> None:
 REPO = "TahirjanAnwar/t-notes"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
-UPDATE_CHECK_HOURS = 6
+UPDATE_CHECK_HOURS = 1
+UPDATE_TRIES = 3                  # how often ET-Notes tries to install one new version by itself, until its next start
+QUIET_HIDDEN, QUIET_OPEN = 30, 300    # a new version takes over when nobody has touched the keyboard and the mouse for
+                                  # so many seconds: while ET-Notes' window is hidden, and while it is open
+CHECK_SECONDS = 120               # a new version that doesn't start in this time doesn't start at all
 EXE_ASSET = "ET-Notes.exe"                                 # what the built exe downloads from a release
 OLD_EXE_ASSET = "T-Notes.exe"     # the same file: T-Notes 1.1.0 to 1.6.0 look for this name (releases carry both)
 MAC_ASSET = "ET-Notes-mac-AppleSilicon.dmg" if platform.machine() == "arm64" else "ET-Notes-mac-Intel.dmg"
@@ -415,9 +422,38 @@ def swap_in_new_exe() -> str:
     return ""
 
 
+def start_problem(program: list[str]) -> str:
+    """A new version has to show that it runs on this computer before it takes over from this one: it starts once, out
+    of sight, with an empty data folder of its own (--check). Returns an error text, or "" when that worked."""
+    home = Path(tempfile.mkdtemp(prefix="ET-Notes-check-"))
+    messages = home / "messages.txt"
+    try:
+        with messages.open("wb") as out:
+            process = subprocess.Popen([*program, "--check"], cwd=str(APP_DIR), creationflags=NO_WINDOW,
+                                       env={**fresh_environment(), "T_NOTES_HOME": str(home)},
+                                       stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        try:
+            code = process.wait(CHECK_SECONDS)
+        except subprocess.TimeoutExpired:
+            if IS_WINDOWS:                                 # (the one-file exe is two processes)
+                run_quiet(["taskkill", "/T", "/F", "/PID", process.pid])
+            process.kill()
+            return f"no answer in {CHECK_SECONDS} seconds"
+        if code == 0:
+            return ""
+        said = "\n".join(file.read_text(encoding="utf-8", errors="replace").strip()       # (the exe only writes its log)
+                         for file in (home / LOG_PATH.name, messages) if file.exists())
+        return short(f"exit code {code}. {said.strip().splitlines()[-1] if said.strip() else ''}")
+    except OSError as error:
+        return short(str(error))
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
 def pull_update() -> tuple[str, str]:
     """A copy from GitHub: git pull, then what the new version needs (new packages, a new T-Notes.exe starter).
-    Returns ("", "") when it worked, otherwise the name of the text that says what failed, and the error."""
+    Returns ("", "") when it worked and the new version starts here, otherwise the name of the text that says what
+    failed, and the error; without its packages, or when it doesn't start, the files go back to the old version."""
     _, old, _ = git("rev-parse", "HEAD")
     code, out, err = git("pull", "--ff-only", timeout=300)
     if code != 0:
@@ -429,7 +465,12 @@ def pull_update() -> tuple[str, str]:
         code, out, err = run_quiet([python if python.exists() else sys.executable, "-m", "pip", "install",
                                     "--disable-pip-version-check", "-r", "requirements.txt"], timeout=1800)
         if code != 0:
+            git("reset", "--keep", old)                    # (what was changed by hand in this folder stays)
             return "upd_pip_failed", short(err or out)
+    error = start_problem([sys.executable, str(APP_DIR / "tnotes.py")])
+    if error:
+        git("reset", "--keep", old)
+        return "upd_no_start", error
     if changed & LAUNCHER_SOURCES and IS_WINDOWS:
         error = rebuild_launcher()
         if error:
@@ -1742,6 +1783,11 @@ class NotesCard(Card):
         item.setFont(self.owner.fonts.text(title, 10))
         item.setTextAlignment(lead_alignment())
 
+    def open(self, note_id: int | None) -> None:
+        item = self._item_for(note_id)
+        if item is not None:
+            self.list.setCurrentItem(item)                   # opens it (_picked)
+
     def _item_for(self, note_id: int | None) -> QListWidgetItem | None:
         for row in range(self.list.count()):
             item = self.list.item(row)
@@ -2788,8 +2834,10 @@ class TNotes(QObject):
     hotkeyPressed = Signal(int)      # which shortcut: HOTKEY_OPEN or HOTKEY_DRAW
     _relay = Signal(object)          # brings a job from a background thread to the window thread (later())
 
-    def __init__(self, app: QApplication, tray_only: bool = False, screenshots: Path | None = None,
-                 updated: bool = False):
+    def __init__(self, app: QApplication, place: str = "front", screenshots: Path | None = None,
+                 updated: bool = False, check: bool = False):
+        """place: where the window is at the start: in "front", "behind" the other programs, "minimized", or not there
+        (only in the "tray")."""
         super().__init__()
         self.app = app
         self.settings = Settings(SETTINGS_PATH)
@@ -2824,8 +2872,11 @@ class TNotes(QObject):
         self._day = dt.date.today()
         self.update_state: str | None = None    # None, "available" (on GitHub), "installing" or "restart" (on disk)
         self._update_busy = False               # a check runs in the background
-        self._update_auto = False               # the check at the start: a new version installs without asking
         self._install_auto = False              # the install running now started by itself (no dialogs if it fails)
+        self._update_tries: dict[str, int] = {}     # how often each new version was tried by itself
+        self._new_exe = ""                      # the release whose ET-Notes.exe is downloaded and waits for the restart
+        self._head_ok = ""                      # the commit (pulled from outside) that was seen to start here
+        self._test_idle: float | None = None    # a test says how long nobody has touched the keyboard and the mouse
         self._update_asked = False              # someone asked to check: say what was found, also "nothing new"
         self._update_news: list[str] = []       # what the install question lists: the version and what is new
         self._release: dict = {}                # the release on GitHub the built exe updates to
@@ -2862,10 +2913,15 @@ class TNotes(QObject):
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(30_000)
         self._tick_timer.timeout.connect(self.tick)
+        self._quiet_timer = QTimer(self)         # a new version waits for a quiet moment to take over
+        self._quiet_timer.setInterval(1000 if TEST else 10_000)
+        self._quiet_timer.timeout.connect(self._restart_when_quiet)
 
         self.apply_language(self.lang, refresh=False)
         self.window.restore_layout()
         self.server = QLocalServer(self)
+        if check:                                # only to see that this version starts here (start_problem)
+            return
         if screenshots:
             QTimer.singleShot(0, lambda: self.take_screenshots(screenshots))
             return
@@ -2875,6 +2931,8 @@ class TNotes(QObject):
             log(f"{moved} unfinished task(s) moved to today")
         self.backup()
         self.refresh_all()
+        if updated:
+            self.window.notes.open(self.settings.get("open_note"))     # the note that was open before the update
         QLocalServer.removeServer(SERVER_NAME)
         if not self.server.listen(SERVER_NAME):
             log(f"single-instance server not started: {self.server.errorString()}")
@@ -2894,18 +2952,20 @@ class TNotes(QObject):
         self.tray.messageClicked.connect(self._tray_message_clicked)
         threading.Thread(target=self._remember_version, name="version", daemon=True).start()
         if not TEST:
-            after(self, 5000, lambda: self.check_updates(quiet=True, auto=True))   # at the start: install it at once
-            self._update_timer = QTimer(self)        # ET-Notes stays in the tray for weeks: it looks again now and then
+            after(self, 5000, lambda: self.check_updates(quiet=True))
+            self._update_timer = QTimer(self)        # ET-Notes stays in the tray for weeks: it looks again every hour
             self._update_timer.setInterval(UPDATE_CHECK_HOURS * 3600 * 1000)
             self._update_timer.timeout.connect(lambda: self.check_updates(quiet=True))
             self._update_timer.start()
         key = shortcut_label(self.settings.get("shortcut"))
-        if not tray_only:
+        if place == "front":
             self.show_window()
+        elif place != "tray":
+            self.show_quietly(place == "minimized")
         if updated:
             log(f"started after an update, version {VERSION}")
             self.toast(self.t("upd_done", version=VERSION), 6000)
-        elif not tray_only:
+        elif place != "tray":
             self.tray.showMessage(APP_NAME, self.t("tray_running", key=key), self.icon, 6000)
         taken = [name for name, ok in (("shortcut", self.hotkey_ok), ("draw_shortcut", self.draw_hotkey_ok)) if not ok]
         if taken:                                    # one message, about the first one: the menu changes both
@@ -3146,13 +3206,17 @@ class TNotes(QObject):
             self.window.show()
 
     # ---- showing and hiding
-    def show_window(self) -> None:
-        w = self.window
+    def _fill_window(self) -> None:
+        """Before the window shows: what waited while it was hidden (another day, new texts and pictures)."""
         self.check_day()
         if self.window.clips.dirty:
             self.window.clips.refresh()
         if self.window.quick.dirty:
             self.window.quick.refresh()
+
+    def show_window(self) -> None:
+        w = self.window
+        self._fill_window()
         if w.isMinimized():
             w.showNormal()
         w.show()
@@ -3163,6 +3227,20 @@ class TNotes(QObject):
         if self._first_show:
             self._first_show = False
             w.today.input.setFocus()
+
+    def show_quietly(self, minimized: bool = False) -> None:
+        """The window is back after an update by itself: right behind the program in front, which keeps the keys, or
+        minimised, as it was."""
+        w = self.window
+        self._fill_window()
+        w.winId()                                # makes the window itself, if it isn't there yet
+        w.windowHandle().setProperty("_q_showWithoutActivating", True)      # (Qt's WA_ShowWithoutActivating, which
+        w.show()                                                            # doesn't reach a window that is there)
+        w.windowHandle().setProperty("_q_showWithoutActivating", False)
+        if (IS_WINDOWS or IS_MAC) and not self.settings.get("on_top"):
+            keys.put_behind(int(w.winId()))
+        if minimized:                            # (only now: so the panels with a window of their own go with it)
+            w.showMinimized()
 
     def hide_window(self, quiet: bool = False) -> None:
         self.window.notes.save()
@@ -3573,7 +3651,8 @@ class TNotes(QObject):
         except Exception as error:  # noqa: BLE001 - a failed copy must never stop the app
             log(f"backup failed: {error}")
 
-    # ---- updates: the blue button, the ⋯ menu and the tray message all come here
+    # ---- updates: a new version is found, downloaded and started by itself, at a quiet moment. Until then, and when
+    # that doesn't work, there is the blue button; the ⋯ menu and the tray message come here too.
     def later(self, job) -> None:
         """Runs job() on the window thread. Widgets must never be touched from a background thread."""
         self._relay.emit(job)
@@ -3589,7 +3668,7 @@ class TNotes(QObject):
         self._version_text = version_text()
 
     def _remove_old_builds(self) -> None:
-        if self.update_state != "installing":            # not the download that is being written right now
+        if self.update_state != "installing" and not self._new_exe:      # not a download that is still needed
             remove_old_builds()
 
     def update_clicked(self) -> None:
@@ -3606,15 +3685,14 @@ class TNotes(QObject):
         self.update_state = state
         self.window.set_update_state(state)
 
-    def check_updates(self, quiet: bool = False, auto: bool = False) -> None:
-        """Looks for a new version in a background thread. quiet: only a tray message when there is one.
-        auto (the check at every start): a new version is installed at once, without asking."""
+    def check_updates(self, quiet: bool = False) -> None:
+        """Looks for a new version in a background thread. quiet (at the start and every hour): nobody asked, so a new
+        version is installed without a question. Otherwise a question shows what is new."""
         if not quiet:
             self._update_asked = True
-            self.toast(self.t("upd_checking"))
+            self.toast(self.t("upd_installing" if self.update_state == "installing" else "upd_checking"))
         if self._update_busy or self.update_state == "installing":
             return
-        self._update_auto = auto
         self._update_busy = True
         threading.Thread(target=self._check_updates, name="update-check", daemon=True).start()
 
@@ -3646,34 +3724,43 @@ class TNotes(QObject):
             if code == 0:
                 if int(count or "0") > 0:
                     _, subjects, _ = git("log", "--format=%s", "HEAD..@{u}")
-                    return ("new", "", subjects.splitlines()[:8], {})
+                    return ("new", "", subjects.splitlines()[:8], {"commit": git("rev-parse", "@{u}")[1]})
                 _, head, _ = git("rev-parse", "HEAD")
-                return ("restart",) if self._started_head and head and head != self._started_head else ("latest",)
+                if not self._started_head or not head or head == self._started_head:
+                    return ("latest",)
+                if head != self._head_ok:                  # pulled from outside ET-Notes: does it start here?
+                    error = start_problem([sys.executable, str(APP_DIR / "tnotes.py")])
+                    if error:
+                        return ("problem", "upd_no_start", error)
+                    self._head_ok = head
+                return ("restart",)
         return ("problem", "upd_fetch_failed", short(err) or f"git: exit {code}")
 
     def _update_checked(self, found: str, *info) -> None:
         self._update_busy = False
         asked, self._update_asked = self._update_asked, False
-        auto, self._update_auto = self._update_auto, False
         if self.update_state == "installing":               # an install started meanwhile: it has the last word
             return
         if found == "new":
             version, news, release = info
+            if self._new_exe and self._new_exe == release.get("tag_name"):   # here already, it only has to start
+                self._wait_for_restart(asked)
+                return
             first = self.update_state != "available"
             self._update_news = ([self.t("version", version=version)] if version else []) + news
             self._release = release
             self._set_update_state("available")
-            if auto and not asked and not (IS_MAC and FROZEN):   # a Mac app is downloaded by hand: it only tells
-                log(f"update found at the start: installing {version or 'the new commits'} by itself")
-                self._start_install(auto=True)
-            elif asked:
+            if asked:
                 self._ask_install()
+            elif self._installs_itself():
+                log(f"update found: installing {version or 'the new commits'} by itself")
+                self._start_install(auto=True)
             elif first:
                 self.tray.showMessage(APP_NAME, self.t("upd_notify"), self.icon, 10000)
         elif found == "restart":
-            self._set_update_state("restart")
-            if asked:
-                self._ask_restart()
+            if self.update_state != "restart":             # pulled from outside ET-Notes: what is new isn't known
+                self._update_news = []
+            self._wait_for_restart(asked)
         elif found == "problem":
             name, error = info
             log("update check: " + self.locales["en"].get(name, name).replace("{error}", error))
@@ -3681,10 +3768,21 @@ class TNotes(QObject):
                 self.show_window()
                 tell(self, self.t(name, error=error), error=True)
         else:
-            if self.update_state == "available":           # the release was taken back
-                self._set_update_state(None)
+            self._new_exe = ""                             # (a release that was taken back isn't installed any more)
+            self._set_update_state(None)
             if asked:
                 self.toast(self.t("upd_latest"))
+
+    def _new_version(self) -> str:
+        """The new version's name: the release's tag, or the commit."""
+        return str(self._release.get("tag_name") or self._release.get("commit") or "")
+
+    def _installs_itself(self) -> bool:
+        """Not on a Mac, where the app is downloaded by hand. Not after a few tries that failed. And not the release that
+        was installed last: if this copy is still older than that, it would download it again and again."""
+        new = self._new_version()
+        return not (IS_MAC and FROZEN) and self._update_tries.get(new, 0) < UPDATE_TRIES \
+            and new != self.settings.get("updated_to")
 
     def _tray_message_clicked(self) -> None:
         if self.update_state == "available":
@@ -3698,19 +3796,27 @@ class TNotes(QObject):
 
     def _ask_restart(self) -> None:
         self.show_window()
-        if ask(self, self.t("upd_restart_needed"), self.t("upd_restart"), no=self.t("upd_later")):
-            self.restart()
+        if ask(self, self.t("upd_restart_needed"), self.t("upd_restart"), no=self.t("upd_later"),
+               details=self._update_news):
+            self.finish_update()
+        else:
+            self._quiet_timer.start()                      # later: by itself, at a quiet moment
 
     def _start_install(self, auto: bool = False) -> None:
+        """Gets the new version in the background. auto: nobody asked for it, so nothing pops up, and it takes over at a
+        quiet moment. Otherwise it does so as soon as it is here."""
         if self.update_state != "available":
             return
-        self._install_auto = auto
+        self._install_auto, self._new_exe = auto, ""
         if IS_MAC and FROZEN:              # a Mac app can't swap itself: the new .dmg is downloaded by hand
             QDesktopServices.openUrl(QUrl(str(self._release.get("html_url") or RELEASES_PAGE)))
             tell(self, self.t("upd_mac_download"))
             return
         self._set_update_state("installing")
-        self.toast(self.t("upd_installing"), 6000)
+        if auto:
+            self._update_tries[self._new_version()] = self._update_tries.get(self._new_version(), 0) + 1
+        else:
+            self.toast(self.t("upd_installing"), 6000)
         threading.Thread(target=self._install_update, args=(dict(self._release),), name="update-install",
                          daemon=True).start()
 
@@ -3719,6 +3825,10 @@ class TNotes(QObject):
         try:
             if FROZEN:
                 name, error = "upd_download_page", download_exe_update(release_asset(release))
+                if not error:
+                    name, error = "upd_no_start", start_problem([str(new_exe_path())])
+                    if error:
+                        remove_old_builds()                # (the download goes too)
             else:
                 name, error = pull_update()
         except Exception as problem:  # noqa: BLE001 - whatever happens, this version keeps running
@@ -3727,41 +3837,93 @@ class TNotes(QObject):
             log(f"update failed: {error}")
             self.later(lambda: self._install_failed(name, error))
         else:
-            self.later(self._finish_install)
+            self.later(self._install_ready)
 
-    def _finish_install(self) -> None:
+    def _install_ready(self) -> None:
+        """The new version is on this computer, and it runs. (The exe waits next to this one: a running ET-Notes still
+        reads parts of its own file.)"""
         if FROZEN:
+            self._new_exe = self._new_version()
+        asked, self._update_asked = self._update_asked, False
+        if self._install_auto:
+            self._wait_for_restart(asked)
+        else:
+            self.finish_update()
+
+    def _wait_for_restart(self, asked: bool) -> None:
+        self._set_update_state("restart")
+        self._ask_restart() if asked else self._restart_when_quiet()
+
+    def quiet(self) -> bool:
+        """Would a restart disturb nobody now? Nothing is open or half typed in ET-Notes (only the panels' fields count:
+        a closed dialog keeps its text), no copied secret is on the clipboard, and nobody has touched the keyboard and
+        the mouse for a while."""
+        w = self.window
+        if self.drawing is not None or self._draw_waiting or (self._recorder is not None and self._recorder.busy()) \
+                or self._secret_on_clipboard or self.open_dialogs() or QApplication.activePopupWidget() is not None \
+                or any(field.text().strip() for dock in w.docks.values() for field in dock.findChildren(QLineEdit)):
+            return False
+        return self.idle() >= (QUIET_OPEN if w.isVisible() and not w.isMinimized() else QUIET_HIDDEN)
+
+    def idle(self) -> float:
+        """How many seconds nobody has touched the keyboard and the mouse (or what a test says)."""
+        return self._test_idle if self._test_idle is not None else keys.idle_seconds()
+
+    def _restart_when_quiet(self) -> None:
+        """A new version waits: it takes over now if that disturbs nobody, else this comes back every ten seconds."""
+        if self.update_state != "restart":
+            self._quiet_timer.stop()
+        elif self.quiet():
+            self.finish_update(auto=True)
+        elif not self._quiet_timer.isActive():
+            self._quiet_timer.start()
+
+    def finish_update(self, auto: bool = False) -> None:
+        """The last step of an update: the downloaded exe takes this one's place, and the new version starts."""
+        self._quiet_timer.stop()
+        self._install_auto = auto
+        if self._new_exe:
+            new, self._new_exe = self._new_exe, ""
             error = swap_in_new_exe()
             if error:
                 log(f"update failed: {error}")
-                return self._install_failed("upd_download_page", error)
-            log(f"updated to {self._release.get('tag_name')}")
-        self.restart()
+                self._install_failed("upd_download_page", error)
+                return
+            self.settings.set("updated_to", new)
+            log(f"updated to {new}")
+        self.restart(auto)
 
     def _install_failed(self, name: str, error: str) -> None:
         self._set_update_state("available")
-        if self._install_auto:        # it started by itself: no window or dialog, the blue button and a tray message
+        asked, self._update_asked = self._update_asked, False
+        if self._install_auto and not asked:     # by itself: no window or dialog, the blue button and a tray message
             self._install_auto = False
-            self.tray.showMessage(APP_NAME, self.t("upd_notify"), self.icon, 10000)
+            if self._update_tries.get(self._new_version(), 0) <= 1:        # (once, not again after every try)
+                self.tray.showMessage(APP_NAME, self.t("upd_notify"), self.icon, 10000)
             return
         self.show_window()
         if name == "upd_download_page" and not TEST:       # the exe: the new one can still be downloaded by hand
             QDesktopServices.openUrl(QUrl(str(self._release.get("html_url") or RELEASES_PAGE)))
         tell(self, self.t(name, error=error), error=True)
 
-    def restart(self) -> None:
-        """Starts the new version and closes this one. The new copy opens the window if this one showed it."""
-        visible = self.window.isVisible()
-        self.toast(self.t("upd_restarting"), 3000)
+    def restart(self, auto: bool = False) -> None:
+        """Starts the new version and closes this one. The new copy's window comes where this one's is. (auto: nobody
+        clicked, so it only comes to the front if it was there.)"""
+        w = self.window
+        place = "tray" if not w.isVisible() else "minimized" if w.isMinimized() else \
+            "behind" if auto and not self.window_in_front() else "front"
+        if not auto:
+            self.toast(self.t("upd_restarting"), 3000)
         self.window.notes.save()
         self.window.save_layout()
+        self.settings.set("open_note", w.notes.current)
         self.settings.save_now()
         if self.hotkeys:
             self.hotkeys.stop()                  # the new copy takes over the shortcut ...
         self.server.close()                      # ... and the name a second start looks for
         try:
-            subprocess.Popen(launch_command(*([] if visible else ["--tray"]), "--updated"), cwd=str(APP_DIR),
-                             env=fresh_environment())
+            subprocess.Popen(launch_command(*([] if place == "front" else [f"--{place}"]), "--updated"),
+                             cwd=str(APP_DIR), env=fresh_environment())
         except OSError as error:                 # keep running as before
             log(f"restart failed: {error}")
             self.server.listen(SERVER_NAME)
@@ -3770,7 +3932,8 @@ class TNotes(QObject):
                 self.hotkey_ok = self.register_shortcut()
                 self.draw_hotkey_ok = self.register_shortcut("draw_shortcut")
             self._set_update_state("restart")
-            tell(self, self.t("upd_pull_failed", error=short(str(error))), error=True)
+            if not auto:
+                tell(self, self.t("upd_pull_failed", error=short(str(error))), error=True)
             return
         after(self, 300, self.quit)
 
@@ -3828,18 +3991,21 @@ class TNotes(QObject):
         w = self.window
         if name == "state":
             day = w.today.day.isoformat()
-            return {"visible": w.isVisible(), "active": w.isActiveWindow(), "window": int(w.winId()),
+            return {"visible": w.isVisible(), "minimized": w.isMinimized(), "active": w.isActiveWindow(),
+                    "window": int(w.winId()),
                     "foreground": keys.foreground() if IS_WINDOWS else 0, "lang": self.lang, "query": self.query,
                     "day": day, "expanded": w.expanded, "hotkey_ok": self.hotkey_ok,
                     "draw_hotkey_ok": self.draw_hotkey_ok, "drawing": self.drawing is not None,
                     "tasks": [[task["text"], bool(task["done"])] for task in self.store.tasks_for(day)],
                     "notes": [note["body"] for note in self.store.notes()],
+                    "open_note": w.notes.editor.toPlainText(),
                     "codes": [code["title"] for code in self.store.codes()],
                     "clips": [clip["text"] for clip in self.store.clips()][:10],
                     "unlocked": self.vault.is_unlocked(), "toast": w.toast.text() if w.toast.isVisible() else "",
                     "on_top": bool(w.windowFlags() & Qt.WindowType.WindowStaysOnTopHint),
                     "version": VERSION, "version_text": self._version_text, "pid": os.getpid(),
-                    "update": self.update_state, "checking": self._update_busy,
+                    "update": self.update_state, "checking": self._update_busy, "quiet": self.quiet(),
+                    "idle": round(self.idle(), 1),
                     "update_button": w.update_button.text() if not w.update_button.isHidden() else "",
                     "note_zoom": w.notes.zoom, "note_size": round(w.notes.editor.font().pointSizeF(), 2),
                     "zoom_label": w.notes.zoom_button.text() if not w.notes.zoom_button.isHidden() else "",
@@ -3914,7 +4080,19 @@ class TNotes(QObject):
                     "seconds": round(r.seconds, 2) if r else 0, "frames": r.frames if r else 0,
                     "size": list(r.size) if r else [0, 0], "saved": self.last_recording,
                     "clipboard": [url.toLocalFile() for url in QGuiApplication.clipboard().mimeData().urls()]}
-        if name == "update_check":                       # "update_check quiet": as at the start, no questions
+        if name == "pretend_idle":                       # "pretend_idle 30": nobody touched anything for 30 seconds;
+            self._test_idle = float(arg) if arg else None          # "pretend_idle": the real time again
+            return {"ok": True}
+        if name == "type_task":                          # typed, but not added yet
+            w.today.input.setText(arg)
+            return {"ok": True}
+        if name == "show_quietly":                       # "show_quietly" or "show_quietly minimized"
+            self.show_quietly(arg == "minimized")
+            return {"ok": True}
+        if name == "open_note":                          # by its first letters
+            w.notes.open(next((note["id"] for note in self.store.notes() if note["body"].startswith(arg)), None))
+            return {"ok": True}
+        if name == "update_check":                       # "update_check quiet": as every hour, no questions
             self.check_updates(quiet=arg == "quiet")
             return {"ok": True}
         if name == "update_install":                     # as if "Install update" was clicked
@@ -4235,6 +4413,20 @@ def another_copy_running(tray_only: bool) -> bool:
     return True
 
 
+def check_start(app: QApplication) -> int:
+    """--check: a new version shows that it starts on this computer. Everything is made as at a real start, but nothing
+    shows and nothing runs, and its data folder is an empty one that is deleted afterwards. Every later version has to
+    keep this option: the versions before it ask for it, and they don't install a version that has no answer."""
+    try:
+        notes = TNotes(app, check=True)
+        app.processEvents()
+        notes.store.close()
+        return 0
+    except Exception:  # noqa: BLE001 - whatever it is: this version doesn't start here
+        log(traceback.format_exc())
+        return 1
+
+
 def main() -> int:
     if IS_WINDOWS:
         try:
@@ -4249,7 +4441,11 @@ def main() -> int:
             return 2
         index = args.index("--screenshot")
         screenshots = Path(args[index + 1] if index + 1 < len(args) else "screenshots").resolve()
-    tray_only = "--tray" in args
+    place = next((name for name in ("tray", "minimized", "behind") if f"--{name}" in args), "front")
+    check = "--check" in args
+    if check and not os.environ.get("T_NOTES_HOME"):
+        print("--check needs T_NOTES_HOME: an empty folder", file=sys.stderr)
+        return 2
     HOME.mkdir(parents=True, exist_ok=True)
     start_log()
     QApplication.setApplicationName(APP_NAME)
@@ -4258,12 +4454,14 @@ def main() -> int:
     QApplication.setStyle("Fusion")
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    if not screenshots and another_copy_running(tray_only):
+    if not screenshots and not check and another_copy_running(place == "tray"):
         return 0
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     apply_palette(app)
     app.setStyleSheet(STYLE)
-    notes = TNotes(app, tray_only=tray_only, screenshots=screenshots, updated="--updated" in args)
+    if check:
+        os._exit(check_start(app))               # (at once: only the start counts, not how everything is put away)
+    notes = TNotes(app, place, screenshots, updated="--updated" in args)
     app.aboutToQuit.connect(notes.shutdown)
     code = app.exec()
     if IS_MAC:

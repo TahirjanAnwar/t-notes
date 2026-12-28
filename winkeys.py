@@ -48,6 +48,10 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
 
 
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
 user32.SendInput.restype = wintypes.UINT
 user32.GetForegroundWindow.restype = wintypes.HWND
@@ -73,6 +77,10 @@ user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
 user32.VkKeyScanW.restype = ctypes.c_short
 user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
 kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+kernel32.GetTickCount.restype = wintypes.DWORD
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                wintypes.UINT]
 user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
 user32.GetKeyboardLayout.restype = ctypes.c_void_p
 user32.GetKeyboardLayoutList.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
@@ -131,6 +139,22 @@ def focus_window(hwnd: int, timeout: float = 0.6) -> bool:
             return True
         time.sleep(0.01)
     return foreground() == hwnd
+
+
+def put_behind(hwnd: int) -> None:
+    """Puts a window right behind the one in front, which keeps the keys."""
+    front = foreground()
+    if front != hwnd:
+        always_on_top = front and user32.GetWindowLongW(front, -20) & 0x8      # (behind such a window: before the rest)
+        user32.SetWindowPos(hwnd, None if always_on_top else front, 0, 0, 0, 0, 0x0013)     # same place, not activated
+
+
+def idle_seconds() -> float:
+    """How long nobody has touched the keyboard or the mouse."""
+    last = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    if not user32.GetLastInputInfo(ctypes.byref(last)):
+        return 0.0
+    return ((kernel32.GetTickCount() - last.dwTime) & 0xFFFFFFFF) / 1000
 
 
 # ---------------------------------------------------------------- the typing language

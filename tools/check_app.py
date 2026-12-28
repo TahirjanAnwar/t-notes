@@ -260,16 +260,18 @@ def cursor_position() -> tuple[int, int]:
 
 
 def ctrl_wheel(clicks: int) -> None:
-    """Ctrl + turning the real mouse wheel, clicks > 0 up (away from you), all as one piece of input."""
-    events = [winkeys._key(winkeys.VK_CONTROL)]
-    for _ in range(abs(clicks)):
-        event = winkeys.INPUT(type=INPUT_MOUSE)
-        event.u.mi = winkeys.MOUSEINPUT(0, 0, (WHEEL_STEP if clicks > 0 else -WHEEL_STEP) & 0xFFFFFFFF, MOUSE_WHEEL, 0,
-                                        0)
-        events.append(event)
-    events.append(winkeys._key(winkeys.VK_CONTROL, True))
-    winkeys.send(events)
-    time.sleep(0.3)
+    """Holds Ctrl and turns the real mouse wheel click by click, as a hand does; clicks > 0: up (away from you)."""
+    winkeys.send([winkeys._key(winkeys.VK_CONTROL)])
+    try:
+        for _ in range(abs(clicks)):
+            time.sleep(0.1)
+            event = winkeys.INPUT(type=INPUT_MOUSE)
+            event.u.mi = winkeys.MOUSEINPUT(0, 0, (WHEEL_STEP if clicks > 0 else -WHEEL_STEP) & 0xFFFFFFFF, MOUSE_WHEEL,
+                                            0, 0)
+            winkeys.send([event])
+        time.sleep(0.2)
+    finally:
+        winkeys.send([winkeys._key(winkeys.VK_CONTROL, True)])
 
 
 def wheel_at(x: int, y: int, clicks: int, window: int) -> None:
@@ -296,6 +298,19 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int]:
     rect = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def windows_from_the_top() -> list[int]:
+    """The windows that show, the one on top first."""
+    found = []
+
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            found.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(EnumProc(visit), 0)
+    return found
 
 
 def windows_on_top() -> list[tuple[int, int, int, int]]:
@@ -506,10 +521,10 @@ def command(line: str, timeout_ms: int = 3000, server: str = SERVER):
     socket.write((line + "\n").encode("utf-8"))
     socket.flush()
     socket.waitForBytesWritten(timeout_ms)
-    data, end = b"", time.time() + timeout_ms / 1000
+    data, end = bytes(socket.readAll()), time.time() + timeout_ms / 1000      # (a fast answer is here already)
     while not data.endswith(b"\n") and time.time() < end:
-        if socket.waitForReadyRead(100):
-            data += bytes(socket.readAll())
+        socket.waitForReadyRead(100)
+        data += bytes(socket.readAll())
     socket.disconnectFromServer()
     return json.loads(data.decode("utf-8")) if data.strip() else None
 
@@ -639,6 +654,9 @@ def check_draw_mode() -> None:
     gx, gy, gw, gh = d["geometry"]
     check("the draw shortcut opens draw mode in front, over the whole screen",
           (round(gw * ratio), round(gh * ratio)) == (screen_w, screen_h), f"{d['geometry']} x {ratio}")
+    command("pretend_idle 3600")
+    check("no restart for an update while draw mode is open", not command("state")["quiet"])
+    command("pretend_idle")
     window = d["window"]
 
     def at(x: float, y: float) -> tuple[int, int]:
@@ -1487,7 +1505,10 @@ def check_quick_view(real_running: bool) -> list[str]:
     q = command("quick")
     files = [Path(shot[0]) for shot in q["shots"]]
     command("quick_do clear")
-    wait_for(lambda s: s["dialogs"], 3, "Clean all's question")
+    command("pretend_idle 3600")
+    state = wait_for(lambda s: s["dialogs"], 3, "Clean all's question")
+    check("no restart for an update while a question is open", not state["quiet"])
+    command("pretend_idle")
     command("accept_dialogs")
     q = wait_command("quick", lambda q: not q["shots"], 10, "Quick view to be empty")
     check("Clean all asks first, then moves every file to the Recycle Bin",
@@ -1495,6 +1516,57 @@ def check_quick_view(real_running: bool) -> list[str]:
           f"{len(files)} files, {len(q['trashed'])} in the Recycle Bin")
     check("... and Quick view says it is empty", q["rows"] == [] and q["clear"] is None)
     return q["trashed"]
+
+
+def check_quiet_return(pad: int) -> None:
+    """An update by itself: when ET-Notes would restart for it, and how its window comes back: behind the program in
+    front (Notepad), which keeps the keys."""
+    command("show")
+    state = wait_for(in_front, 5, "ET-Notes in front")
+    window = state["window"]
+    quiet = {}
+    for seconds in (299, 300):
+        command(f"pretend_idle {seconds}")
+        quiet[seconds] = command("state")["quiet"]
+    command("type_task half typed")
+    quiet["half typed"] = command("state")["quiet"]
+    command("type_task ")
+    command("panel codes open")
+    p = wait_command("panels", lambda p: p["panels"]["codes"]["window"], 3, "Codes to open")
+    codes = p["panels"]["codes"]["window"]
+    command("hide")
+    wait_for(lambda s: not s["visible"], 3, "ET-Notes to hide")
+    for seconds in (29, 30):
+        command(f"pretend_idle {seconds}")
+        quiet[seconds] = command("state")["quiet"]
+    command("pretend_idle")
+    check("a restart for an update waits 30 seconds with the window hidden, 5 minutes with it open, and for a task that "
+          "is half typed", quiet == {299: False, 300: True, "half typed": False, 29: False, 30: True}, str(quiet))
+
+    if not winkeys.focus_window(pad, 2.0):
+        raise Stop("couldn't bring Notepad to the front")
+    command("show_quietly")
+    time.sleep(0.6)
+    state, order = command("state"), windows_from_the_top()
+    check("a window that comes back by itself leaves the keys to the program in front", state["visible"]
+          and winkeys.foreground() == pad and not state["active"], f"in front: {describe(winkeys.foreground())}")
+    check("... and it is behind it, with its own panels", pad in order and window in order[order.index(pad):]
+          and codes in order[order.index(pad):],
+          f"Notepad {order.index(pad)}, ET-Notes {order.index(window)}, Codes {order.index(codes)}")
+    command("hide")
+    winkeys.focus_window(pad, 2.0)
+    command("show_quietly minimized")
+    time.sleep(0.6)
+    state, order = command("state"), windows_from_the_top()
+    check("... or minimised, its panels too", state["minimized"] and winkeys.foreground() == pad
+          and bool(user32.IsIconic(window)) and codes not in order,
+          f"{state['minimized']}, in front: {describe(winkeys.foreground())}, Codes shows: {codes in order}")
+    command("show")
+    state = wait_for(in_front, 5, "ET-Notes in front again")
+    order = windows_from_the_top()
+    check("... and opens as always", not state["minimized"] and codes in order, f"{state['minimized']} {codes in order}")
+    command("panel codes close")
+    command("hide")
 
 
 def check_panels() -> None:
@@ -1567,6 +1639,9 @@ def check_panels() -> None:
     winkeys.combo(VK_RETURN)
     p = wait_command("panels", lambda p: "Editing" in p["workspaces"], 3, "the saved workspace")
     check("Save as a new workspace: its dialog saves the layout under the typed name", p["workspace"] == "Editing")
+    command("pretend_idle 3600")
+    check("... what was typed in the closed dialog doesn't stop a restart for an update", command("state")["quiet"])
+    command("pretend_idle")
     command("menu_do Workspace>Default")
     p = wait_command("panels", lambda p: not p["panels"]["clips"]["tabs"], 3, "the default layout")
     check("the menu's Default puts the panels back as at first",
@@ -1738,6 +1813,7 @@ def main() -> int:
         if real_running:
             print("SKIP  clipboard steps (the real ET-Notes is running)", flush=True)
         else:
+            command("pretend_idle 3600")
             set_clipboard("ET-Notes test copy 1")
             state = wait_for(lambda s: s["clips"][:1] == ["ET-Notes test copy 1"], 3, "the copy in the list")
             check("a copied text lands in the Clipboard list", True)
@@ -1761,10 +1837,15 @@ def main() -> int:
             check("a copied secret is marked private for clipboard tools",
                   clipboard_mark("ExcludeClipboardContentFromMonitorProcessing") is not None)
             check("a copied secret is not added to the list", "sk-test-123456" not in state["clips"])
+            check("no restart for an update while a secret is on the clipboard", not state["quiet"])
+            command("pretend_idle")
             print("      waiting 31 s for the secret to leave the clipboard...", flush=True)
             time.sleep(31)
             check("a copied secret leaves the clipboard after 30 s", get_clipboard() == "",
                   repr(get_clipboard()[:40]))
+            state, idle = command("state"), idle_seconds()
+            check("ET-Notes knows how long nobody touched the keyboard and the mouse", abs(state["idle"] - idle) < 2,
+                  f"{state['idle']} s, really {idle:.1f} s")
 
         # 4. Languages, search and a note
         command("show")
@@ -1828,6 +1909,7 @@ def main() -> int:
         check_wheel_and_text()
         check_mouse_mode(pad)
         check_recording(pad)
+        check_quiet_return(pad)
         trashed = check_quick_view(real_running)
         check_panels()
 
