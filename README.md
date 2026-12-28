@@ -250,8 +250,8 @@ Checks:
   its five parts, so they can run at the same time
 - `check_app.py`: the real window with real keystrokes and mouse (draw mode too, and its mouse button over Notepad;
   recording a GIF of the white board and a video inside the test's own Notepad; the note's text size; Quick view's
-  buttons and the Recycle Bin; moving panels, panel windows and workspaces), in a test copy with its own data. With
-  `--exe` it checks the built `ET-Notes.exe` the same way.
+  buttons and the Recycle Bin; moving panels, panel windows and workspaces; how the window comes back after an update
+  by itself), in a test copy with its own data. With `--exe` it checks the built `ET-Notes.exe` the same way.
 - `check_update.py`: the updates for real. A copy of the built `ET-Notes.exe` updates itself from a little server on
   this PC that plays GitHub (a damaged download and a program that doesn't start are refused, a good one waits until
   nobody uses the PC and is swapped in), and a test clone updates itself with `git pull`. Build `dist\ET-Notes.exe`

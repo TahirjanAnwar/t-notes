@@ -39,6 +39,8 @@ It works them with real keystrokes and checks that:
     with ET-Notes; real clicks on its put-back and close buttons; the Clipboard dragged by its title (the real mouse)
     onto Notes makes tabs; a workspace saved with its dialog (real keys), Default, and the workspace again; while
     searching, a real click on the button for the closed Codes opens it; after a restart the layout is still there.
+  - an update by itself: when ET-Notes would restart for it (not while something is open, half typed or a copied secret
+    is on the clipboard), and that its window then comes back behind Notepad, which keeps the keys, or minimised.
 It waits until nobody has touched the keyboard or mouse for a few seconds and stops at once if the window it is
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
 or picture) and never touches the real ET-Notes data or the start-with-Windows list.
