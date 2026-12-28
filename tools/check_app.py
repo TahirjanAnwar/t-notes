@@ -39,11 +39,13 @@ It waits until nobody has touched the keyboard or mouse for a few seconds and st
 about to type into isn't in front, so keystrokes never land in another program. It puts back the clipboard (text
 or picture) and never touches the real ET-Notes data or the start-with-Windows list.
 
-    .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR] [--exe dist\\ET-Notes.exe] [--only text]
+    .venv\\Scripts\\python.exe tools\\check_app.py [OUT_DIR] [--exe dist\\ET-Notes.exe] [--only text] [--idle 60]
 
 With --exe it checks the built one-file ET-Notes.exe instead of tnotes.py, and also that the exe would start with
 Windows from its own place and leaves no unpacked files behind in the temp folder.
 --only text checks just the mouse wheel and the text boxes (under a minute).
+--idle 60 starts only after nobody has touched the keyboard or mouse for 60 seconds (instead of 4), so that it doesn't
+take the mouse from somebody who is just reading. It also waits while the real ET-Notes is in draw mode.
 """
 from __future__ import annotations
 
@@ -78,6 +80,11 @@ ONLY = ""
 if "--only" in ARGS:
     _index = ARGS.index("--only")
     ONLY = ARGS[_index + 1]
+    del ARGS[_index:_index + 2]
+IDLE = 4.0
+if "--idle" in ARGS:
+    _index = ARGS.index("--idle")
+    IDLE = float(ARGS[_index + 1])
     del ARGS[_index:_index + 2]
 OUT = Path(ARGS[0] if ARGS else ROOT / "test-output" / ("exe" if EXE else "app")).resolve()
 HOME = OUT / "home"
@@ -114,11 +121,17 @@ MOUSE_BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010)}     # down
 MOUSE_WHEEL, WHEEL_STEP = 0x0800, 120
 VK_OEM_PLUS, VK_OEM_MINUS = 0xBB, 0xBD
 SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
+GWL_EXSTYLE, WS_EX_TOPMOST, WS_EX_TRANSPARENT = -20, 0x0008, 0x0020
+DWMWA_CLOAKED = 14
 SRCCOPY, CAPTUREBLT = 0x00CC0020, 0x40000000
 WM_GETTEXT = 0x000D
 BLUE = (0x0a, 0x84, 0xff)                         # draw mode's blue (key 4)
 DRAW_WINDOWS = ("ET-Notes - draw bar", "ET-Notes - drawing")
 gdi32 = ctypes.WinDLL("gdi32")
+dwmapi = ctypes.WinDLL("dwmapi")
+dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.IsIconic.argtypes = [wintypes.HWND]
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.WindowFromPoint.restype = wintypes.HWND
 user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -172,14 +185,6 @@ def idle_seconds() -> float:
     info.cbSize = ctypes.sizeof(info)
     user32.GetLastInputInfo(ctypes.byref(info))
     return (kernel32.GetTickCount() - info.dwTime) / 1000
-
-
-def wait_until_idle(seconds: float = 4, limit: float = 120) -> None:
-    end = time.time() + limit
-    while idle_seconds() < seconds:
-        if time.time() > end:
-            raise Stop("the keyboard or mouse kept being used; try again later")
-        time.sleep(0.5)
 
 
 def type_text(text: str) -> None:
@@ -287,6 +292,40 @@ def window_rect(hwnd: int) -> tuple[int, int, int, int]:
     rect = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def windows_on_top() -> list[tuple[int, int, int, int]]:
+    """Where other programs' windows are that always stay on top (left, top, right, bottom)."""
+    own = winkeys.window_pid(command("state")["window"])
+    found = []
+
+    def visit(hwnd, _):
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if style & WS_EX_TOPMOST and not style & WS_EX_TRANSPARENT and user32.IsWindowVisible(hwnd) \
+                and not user32.IsIconic(hwnd) and winkeys.window_pid(hwnd) != own:
+            cloaked = wintypes.DWORD()
+            dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+            left, top, width, height = window_rect(hwnd)
+            if not cloaked.value and width > 1 and height > 1:
+                found.append((left, top, left + width, top + height))
+        return True
+
+    user32.EnumWindows(EnumProc(visit), 0)
+    return found
+
+
+def place_notepad(pad: int) -> None:
+    """Puts the test's Notepad at its place. When a window that always stays on top would cover it there, it goes
+    beside that window, narrower if it has to."""
+    screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    usual, y, height = (screen_w // 10, screen_w * 45 // 100), screen_h * 3 // 10, screen_h * 45 // 100
+    beside = [(left, right) for left, top, right, bottom in windows_on_top() if top < y + height and bottom > y]
+    free = [(x, width) for width in (usual[1], screen_w * 37 // 100, screen_w * 30 // 100)
+            for x in (usual[0], *range(0, screen_w - width + 1, 10))
+            if all(x + width <= left or x >= right for left, right in beside)]
+    x, width = min(free, key=lambda place: (-place[1], abs(place[0] - usual[0])), default=usual)
+    user32.SetWindowPos(pad, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE)
+    time.sleep(0.5)
 
 
 def screen_pixel(x: int, y: int) -> tuple[int, int, int]:
@@ -825,9 +864,7 @@ def check_mouse_mode(pad: int) -> None:
     screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     if not winkeys.focus_window(pad, 2.0):
         raise Stop("couldn't bring Notepad to the front")
-    user32.SetWindowPos(pad, None, screen_w // 10, screen_h * 3 // 10, screen_w * 45 // 100, screen_h * 45 // 100,
-                        SWP_NOZORDER | SWP_NOACTIVATE)
-    time.sleep(0.5)
+    place_notepad(pad)
     ex, ey, ew, eh = window_rect(user32.FindWindowExW(pad, None, "Edit", None))
     user32.SetCursorPos(screen_w // 2, screen_h // 2)
     time.sleep(0.2)
@@ -1031,9 +1068,7 @@ def check_recording(pad: int) -> None:
     # A video of an area strictly inside the test's own Notepad, while typing there
     if not winkeys.focus_window(pad, 2.0):
         raise Stop("couldn't bring Notepad to the front")
-    user32.SetWindowPos(pad, None, screen_w // 10, screen_h * 3 // 10, screen_w * 45 // 100, screen_h * 45 // 100,
-                        SWP_NOZORDER | SWP_NOACTIVATE)
-    time.sleep(0.5)
+    place_notepad(pad)
     ex, ey, ew, eh = window_rect(user32.FindWindowExW(pad, None, "Edit", None))
     left, top, right, bottom = ex + 6, ey + eh // 4, ex + ew * 3 // 4, ey + eh * 3 // 4
     right += (right - left) % 2 == 0                         # an odd width: the video makes it even
@@ -1499,7 +1534,12 @@ def main() -> int:
         unpacked_before = unpacked_folders()
 
     print("Waiting until the keyboard and mouse are idle...", flush=True)
-    wait_until_idle()
+    end = time.time() + max(120, IDLE * 10)
+    while draw_windows_shown() or idle_seconds() < IDLE:      # no test copy runs yet: a draw mode is the real one
+        if time.time() > end:
+            print("The keyboard or mouse kept being used, or the real ET-Notes is in draw mode: try again later.")
+            return 1
+        time.sleep(0.5)
     original_window = winkeys.foreground()
     original_clipboard = save_clipboard()
     original_cursor = cursor_position()
