@@ -17,6 +17,11 @@ SHAPES = {
             'M15 4.5c2 0 2.5 1 2.5 3v2c0 1.5.8 2.5 2.5 2.5-1.7 0-2.5 1-2.5 2.5v2c0 2-.5 3-2.5 3"/>',     # code { }
     0xE77F: '<rect x="5" y="4.5" width="14" height="16.5" rx="2"/><rect x="9" y="2.8" width="6" height="3.6" rx="1"/>'
             '<path d="M8.5 11h7M8.5 14.5h7"/>',                                                      # clipboard, paste
+    0xE815: '<path d="M10 14.8V7.6a1.55 1.55 0 0 1 3.1 0v4.6l4 .8c1.4.3 2.2 1.4 2 2.8l-.5 3c-.2 1.5-1.3 2.4-2.8 2.4h-2.6'
+            'c-1.1 0-2-.5-2.6-1.4l-3.4-4.9c-.5-.7-.3-1.6.3-2 .7-.5 1.5-.3 2 .3z"/>'
+            '<path d="M7.6 9.9a4.5 4.5 0 1 1 7.9 0"/>',                                              # a finger taps: move
+    0xE774: '<circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/>'
+            '<path d="M4.3 9h15.4M4.3 15h15.4"/>',                                                   # globe: language
     0xE721: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/>',                         # search
     0xE718: '<path d="M9 3.5h6M10 3.5v5.5l-3 4h10l-3-4V3.5M12 13v7.5"/>',                            # pin
     0xE712: '<g fill="C" stroke="none"><circle cx="5.5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/>'

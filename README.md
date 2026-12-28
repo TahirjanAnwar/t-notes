@@ -61,15 +61,23 @@ The screen holds still and you draw on it. **Esc** ends it.
 
 ![Draw mode](docs/screenshot-draw.png)
 
-- **Tools**: pen, highlighter, laser pen (its line fades away), arrow, box, circle, text box, eraser, and move for
-  pictures and texts.
-  Shift keeps an arrow level (or at 45°), a box square and a circle round.
-- **Colours**: red, yellow, green, blue, white and black. Dragging with the right mouse button rubs out.
+- **Tools**: pen, highlighter, laser pen (its line fades away), arrow, box, circle, text box, eraser, and move (the
+  tapping finger) for pictures and texts.
+  Shift keeps an arrow level (or at 45°), a box square and a circle round. Dragging with the right mouse button rubs
+  out.
+- **Round corners**: hold the box button down (or right-click it), and click the box with round corners below it. The
+  button then draws those; hold it again for the square one.
+- **Colours**: red, yellow, green, blue, white and black. Turn the mouse wheel over a colour to make it lighter or
+  darker. ET-Notes remembers it.
+- **Laser pen**: turn the mouse wheel to change its colour, all around the colour circle. Over its button on the bar
+  this works with every tool.
 - **Size**: the mouse wheel (or + and −) makes the pen, the highlighter, the shapes, the text or the eraser bigger or
-  smaller, and shows the new size next to the mouse. It works over the bar too, and on the line you are drawing.
+  smaller, and shows the new size next to the mouse. It works over the bar's tools too, and on the line you are drawing.
 - **Text**: click the **T** button (or press T), click where you want to write, and type. The wheel changes the size and
   a colour of the bar the colour. **Esc**, or a click beside it, finishes the text. Click a text to change it, drag it to
   move it. Drag a box first to get lines of that width. Uyghur and Arabic are written from the right.
+  On Windows with more than one keyboard language, a small sign at the text shows which one you type now. Alt+Shift and
+  Win+Space change it as always, and so do a click on the sign and Ctrl+Space.
 - **Boards**: W shows an empty white board, K a black one; the same key goes back to the screen.
   Each one keeps its own drawing until draw mode ends.
 - **Pictures**: Ctrl+V pastes a screenshot (Win+Shift+S) or a copied picture. You can also drag picture files in.
@@ -81,12 +89,12 @@ The screen holds still and you draw on it. **Esc** ends it.
   Both also show up in Quick view.
 - **Only one part**: press **S** (or click the crop button) and drag over the part you want. Drag inside it to move
   it, or a corner or a side to make it bigger or smaller. Copy and Save (also the buttons next to it) then take only
-  that part. Esc removes the area.
-- **The mouse button** (next to the pen) gives you the normal mouse back, to click and type in your other windows.
-  Your drawing and the bar stay on the screen. To draw again, click a pen or a colour, or press Ctrl+Alt+D:
-  the drawing goes on over the screen as it is then.
-- **The house button** opens ET-Notes, and your drawing stays (with the normal mouse). Ctrl+Alt+N does the same
-  while you draw.
+  that part. Press S (or the crop button) again to turn it off; Esc removes the area too.
+- **The mouse button** (next to the pen) clears the screen and gives you the normal mouse back, to click and type in
+  your other windows. Everything you drew or wrote is gone, on the boards too, and only the bar stays. (Undo brings a
+  drawing back.) To draw again, click a pen, or press Ctrl+Alt+D: you draw on the screen as it is then.
+- **The house button** opens ET-Notes, and your drawing stays over the screen (with the normal mouse). Ctrl+Alt+N does
+  the same while you draw.
 - **Record**: the record button records a video, the GIF button a GIF of up to 5 seconds (for short movements).
   They record the whole screen, or only the area if you chose one (a red frame shows it). After 3, 2, 1 you have
   the normal mouse: what you do in your windows is recorded, with your drawing over it. Click a pen to draw more
@@ -103,8 +111,8 @@ The screen holds still and you draw on it. **Esc** ends it.
 | Key | | Key | |
 |---|---|---|---|
 | P | pen | M | move pictures and texts |
-| H | highlighter | S | area: copy or save only one part |
-| L | laser pen | 1 to 6 | colours |
+| H | highlighter | S | area: copy or save only one part (again: off) |
+| L | laser pen (wheel: its colour) | 1 to 6 | colours |
 | A | arrow | W / K | white / black board |
 | R | box | Ctrl+C / Ctrl+S | copy / save as a picture |
 | C | circle | Delete | remove the chosen picture or text |
@@ -209,8 +217,9 @@ English, Uyghur, Turkish, Arabic and Dutch (⋯ menu → Language).
   Recycle Bin
 - `store.py`: everything ET-Notes keeps, in one SQLite file; `vault.py`: the PIN lock (Windows DPAPI + scrypt; on a
   Mac a Keychain key + scrypt)
-- `winkeys.py`: the system-wide shortcuts and bringing a window to the front (Win32 through ctypes); `mackeys.py` the
-  same on a Mac (Carbon hot keys, AppKit), and draw mode's place over the menu bar
+- `winkeys.py`: the system-wide shortcuts, bringing a window to the front and the keyboard's language (Win32 through
+  ctypes); `mackeys.py` the shortcuts and windows on a Mac (Carbon hot keys, AppKit), and draw mode's place over the
+  menu bar
 - `icons.py`: the icons as small drawings, where the Windows icon font isn't there (a Mac)
 - `locales/*.json`: the app's texts in five languages
 - `tnotes.spec` and `tools\build_exe.cmd`: build the one-file `dist\ET-Notes.exe` for the Releases page (PyInstaller);
@@ -227,10 +236,11 @@ Checks:
 ```
 
 - `check_store.py`: the data part (tasks, notes, codes, clipboard, Quick view's list, PIN lock)
-- `check_draw.py`: draw mode on a made-up screen: every tool, the wheel's sizes, text boxes, undo, the boards, pasting,
-  moving and resizing pictures, copy and save (PNG, JPG, the smaller one), the area for one part, the mouse and house
-  buttons, recording a video and a GIF (from made-up frames), the keys, the speed with many lines, and its texts in
-  all five languages. `--part` runs one of its four parts, so they can run at the same time
+- `check_draw.py`: draw mode on a made-up screen: every tool, the wheel's sizes, the colours' and the laser's wheel, the
+  held box button, text boxes and their language sign, undo, the boards, pasting, moving and resizing pictures, copy and
+  save (PNG, JPG, the smaller one), the area for one part, the mouse and house buttons, recording a video and a GIF
+  (from made-up frames), the keys, the speed with many lines, and its texts in all five languages. `--part` runs one of
+  its five parts, so they can run at the same time
 - `check_app.py`: the real window with real keystrokes and mouse (draw mode too, and its mouse button over Notepad;
   recording a GIF of the white board and a video inside the test's own Notepad; the note's text size; Quick view's
   buttons and the Recycle Bin; moving panels, panel windows and workspaces), in a test copy with its own data. With

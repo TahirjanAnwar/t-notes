@@ -260,3 +260,14 @@ class HotkeyListener:
     def stop(self) -> None:
         for number in list(self._refs):
             self._free(number)
+
+
+# ---------------------------------------------------------------- the typing language
+
+def typing_language() -> str:
+    """Nothing for draw mode to show: a Mac shows its keyboards itself when they are changed (Ctrl+Space)."""
+    return ""
+
+
+def next_typing_language() -> None:
+    pass

@@ -1,18 +1,20 @@
 """Checks draw mode (draw.py) without touching the real screen: a hidden draw window on a made-up screen, worked
 with made-up mouse and key events. It checks the tools, undo and redo, the eraser, the boards, the laser, pasting,
 moving, resizing and deleting pictures, copy, save (PNG, JPG or the smaller one: the save button's right-click
-menu), the area (copy or save one part), the mouse button (the
-drawing and the bar stay over the screen; drawing again pictures the screen anew), the house button, recording a
+menu), the area (copy or save one part; its button turns it off again), the mouse button (it clears everything; the
+bar stays over the screen; drawing again pictures the screen anew), the house button (the drawing stays), the box
+button that is held for round corners, the colours' and the laser's wheel, the language sign at a text, recording a
 video and a GIF (3, 2, 1, the stop button and its time, the bar kept out of the recording, Esc, closing; the frames
 come from made-up pictures, never from the real screen; each leaves a little picture for Quick view) and what is
 remembered for next time. It also leaves pictures of the tool bar and the area (English and Uyghur) and of a drawing
 in test-output\\draw, to look at. Its copies are marked private (a real ET-Notes doesn't keep them), and the clipboard
 is put back as it was at the end.
 
-    .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR] [--part drawing|texts|recording|languages]
+    .venv\\Scripts\\python.exe tools\\check_draw.py [OUT_DIR] [--part drawing|bar|texts|recording|languages]
 
-Without --part it does all four, one after the other. The parts don't need each other, so they can also run at the same
-time, each with its own OUT_DIR; only "drawing" uses the clipboard. "texts" is the mouse wheel's sizes and text boxes.
+Without --part it does all five, one after the other. The parts don't need each other, so they can also run at the same
+time, each with its own OUT_DIR; only "drawing" uses the clipboard. "bar" is the held box button, the colours and the
+laser; "texts" is the mouse wheel's sizes and text boxes.
 """
 from __future__ import annotations
 
@@ -35,7 +37,8 @@ os.environ["T_NOTES_HOME"] = str(OUT / "home")       # tnotes is only imported f
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, QTimer, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import (QColor, QDragEnterEvent, QDropEvent, QGuiApplication, QImage,  # noqa: E402
-                           QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QTextCursor, QWheelEvent)
+                           QKeyEvent, QLinearGradient, QMouseEvent, QPainter, QPixmap, QTextCursor, QWheelEvent)
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import draw  # noqa: E402
@@ -78,6 +81,7 @@ class Host:
         self.logged: list[str] = []
         self.grabs = 0
         self.opened = 0
+        self.languages = ["English", "ئۇيغۇرچە"]                  # the keyboards of this made-up computer
         self.seen = QImage(64, 64, QImage.Format.Format_RGB32)    # what a recording "sees" (the checks set it)
         self.seen.fill(QColor("#000000"))
         self.files: list[tuple[str, str]] = []                    # recordings saved
@@ -110,6 +114,12 @@ class Host:
     def text_font(self, text: str, size: float):
         return self.fonts.text(text, size)
 
+    def typing_language(self) -> str:
+        return self.languages[0] if len(self.languages) > 1 else ""
+
+    def next_typing_language(self) -> None:
+        self.languages.append(self.languages.pop(0))
+
     def pictures_folder(self) -> Path:
         return OUT / "saved"
 
@@ -125,10 +135,7 @@ class Host:
         return pictures.save(image, self.pictures_folder(), time.strftime("ET-Notes %Y-%m-%d %H.%M.%S"), kind)
 
     def copy_picture(self, image: QImage) -> None:
-        mime = QMimeData()
-        mime.setImageData(image)
-        tnotes.mark_private(mime)
-        QGuiApplication.clipboard().setMimeData(mime)
+        put_on_clipboard(image=image)
         self.copies.append(image)
 
     def recorder(self) -> record.Recorder:
@@ -150,14 +157,21 @@ class Host:
 
 
 def put_on_clipboard(text: str = "", image: QImage | None = None) -> None:
-    """The test's own copies, marked private: a real ET-Notes (and Win+V history) doesn't keep them."""
-    mime = QMimeData()
-    if image is not None:
-        mime.setImageData(image)
-    else:
-        mime.setText(text)
-    tnotes.mark_private(mime)
-    QGuiApplication.clipboard().setMimeData(mime)
+    """The test's own copies, marked private: a real ET-Notes (and Win+V history) doesn't keep them. A program that
+    watches the clipboard may still be reading the copy before this one, which can keep it shut: then it tries again."""
+    for _ in range(20):
+        mime = QMimeData()
+        if image is not None:
+            mime.setImageData(image)
+        else:
+            mime.setText(text)
+        tnotes.mark_private(mime)
+        QGuiApplication.clipboard().setMimeData(mime)
+        there = QGuiApplication.clipboard().mimeData()
+        if there is not None and (there.hasImage() if image is not None else there.hasText() and there.text() == text):
+            return
+        QApplication.processEvents()                         # (the other program waits for an answer from this one)
+        time.sleep(0.05)
 
 
 def clipboard_copy() -> QMimeData:
@@ -270,7 +284,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     tnotes.apply_palette(app)
     app.setStyleSheet(tnotes.STYLE)
-    parts = {"drawing": check_drawing, "texts": check_texts, "recording": check_recording,
+    parts = {"drawing": check_drawing, "bar": check_bar, "texts": check_texts, "recording": check_recording,
              "languages": check_languages}
     chosen = [PART] if PART else list(parts)
     original_clipboard = clipboard_copy() if "drawing" in chosen else None
@@ -570,8 +584,30 @@ def check_drawing(app: QApplication) -> None:
           (w.tool, w.colour) == ("pen", "yellow") and w.state()["crop"] is not None, f"{w.tool} {w.colour}")
     drag(w, line((450, 300), (550, 380)))
     check("the pen draws as before, also in the area", items(w)[-1] == "pen", str(items(w)))
+    check("... and the area's button is lit as long as there is an area", w.state()["lit"] == ["pen", "crop"],
+          str(w.state()["lit"]))
+    w.bar.tools["crop"].click()
+    state = w.state()
+    check("pressing it again turns it off: the area is gone, the pen stays", state["crop"] is None
+          and state["crop_bar"] is None and w.tool == "pen" and state["lit"] == ["pen"], f"{state['crop']} {state['lit']}")
+    key(w, Qt.Key.Key_H, "h")
+    w.bar.tools["crop"].click()
+    drag(w, line((300, 200), (700, 500)))
+    state = w.state()
+    w.bar.tools["crop"].click()
+    check("also right after making an area: the tool from before is back", state["crop"] is not None
+          and state["lit"] == ["crop"] and w.state()["crop"] is None and w.state()["lit"] == ["marker"],
+          f"{state['crop']} {state['lit']} -> {w.state()['crop']} {w.state()['lit']}")
+    key(w, Qt.Key.Key_S, "s")
+    hint = w.state()["toast"]
+    key(w, Qt.Key.Key_S, "s")
+    check("the S key does the same, also when there is no area yet (and its hint goes)", w.tool == "marker"
+          and hint != "" and w.state()["toast"] == "" and w.state()["lit"] == ["marker"], f"{w.tool} {hint!r}")
+    key(w, Qt.Key.Key_S, "s")
+    drag(w, line((300, 200), (700, 500)))
     w.crop_bar.clear.click()
     check("the x next to the area takes it away", w.state()["crop"] is None)
+    key(w, Qt.Key.Key_P, "p")
     key(w, Qt.Key.Key_C, "", ctrl)
     settle(app)
     copied = QGuiApplication.clipboard().image()
@@ -658,7 +694,7 @@ def check_drawing(app: QApplication) -> None:
           f"{len(items(w))} left")
     w.finish()
 
-    # the mouse button: the normal mouse for other windows, while the drawing and the bar stay
+    # the mouse button: the normal mouse for other windows, on a clean screen; the bar stays
     host = Host("en")
     w = open_window(host, app)
     check("the tool bar is a little window of its own, over the drawing", w.bar.isWindow() and w.bar.isVisible())
@@ -671,37 +707,49 @@ def check_drawing(app: QApplication) -> None:
     w.bar.mouse.click()
     settle(app)
     state = w.state()
-    check("the mouse button lets the drawing window go; the drawing and the bar stay",
-          state["mouse"] and not w.isVisible() and state["ink"] and state["bar_shown"],
-          f"mouse {state['mouse']}, window {w.isVisible()}, drawing {state['ink']}, bar {state['bar_shown']}")
-    check("... with the screen's drawing (the board's waits) and the mouse button chosen",
-          w.page.name == "screen" and w.bar.mouse.isChecked() and not any(b.isChecked() for b in w.bar.tools.values())
-          and not w.bar.boards["white"].isChecked(), w.page.name)
-    check("... the area waits too, without its bar", state["crop"] == [600.0, 200.0, 400.0, 300.0]
-          and state["crop_bar"] is None, f"{state['crop']} {state['crop_bar']}")
-    check("the first time it says how to draw again", w.ink.toast.isVisible() and "Ctrl+Alt+D" in w.ink.toast.text(),
-          w.ink.toast.text())
+    check("the mouse button lets the drawing window go; the bar stays, and only the mouse button is lit",
+          state["mouse"] and not w.isVisible() and state["ink"] and state["bar_shown"] and w.page.name == "screen"
+          and state["lit"] == ["mouse"] and not w.bar.boards["white"].isChecked(),
+          f"mouse {state['mouse']}, window {w.isVisible()}, bar {state['bar_shown']}, lit {state['lit']}")
+    check("... everything drawn is gone, on the board too, and so is the area", state["crop"] is None
+          and state["crop_bar"] is None and not any(state["items"].values()), f"{state['items']} {state['crop']}")
+    check("the first time it says so, and how to draw again", w.ink.toast.isVisible() and "Ctrl+Alt+D" in
+          w.ink.toast.text() and "cleared" in w.ink.toast.text(), w.ink.toast.text())
+    ratio = w.ink.devicePixelRatioF()
+
+    def alpha(x: float, y: float) -> int:
+        return w.ink.picture().pixelColor(round(x * ratio), round(y * ratio)).alpha()
+
+    def lines() -> tuple[bool, bool]:
+        """Do the two lines show over the real screen?"""
+        return alpha(300, 300) > 200, alpha(300, 500) > 200
+
+    check("... nothing is left over the real screen", lines() == (False, False) and alpha(300, 300) == 0
+          and w.bar.undo.isEnabled() and not w.bar.clear.isEnabled(), str(lines()))
+    w.bar.undo.click()
+    settle(app)
+    check("undo brings the drawing back, over the real screen: see-through everywhere but its lines",
+          items(w, "screen") == ["pen", "pen"] and lines() == (True, True) and alpha(300, 400) == 0
+          and alpha(1200, 800) == 0 and w.mouse_mode, f"{items(w, 'screen')} {lines()}")
     look = w.pages["screen"].background.copy()            # how it looks: the screen, the drawing over it, the bar
     p = QPainter(look)
     p.drawPixmap(QPoint(0, 0), w.ink.grab())
     p.drawPixmap(w.bar.pos() - w.geometry().topLeft(), w.bar.grab())
     p.end()
     look.save(str(OUT / "mouse-mode.png"))
-    ratio = w.ink.devicePixelRatioF()
-
-    def alpha(x: float, y: float) -> int:
-        return w.ink.picture().pixelColor(round(x * ratio), round(y * ratio)).alpha()
-
-    check("the drawing shows over the real screen: see-through everywhere but its lines",
-          alpha(300, 300) > 200 and alpha(300, 500) > 200 and alpha(300, 400) == 0 and alpha(1200, 800) == 0,
-          f"{alpha(300, 300)} {alpha(300, 500)} {alpha(300, 400)} {alpha(1200, 800)}")
+    w.bar.mouse.click()
+    settle(app)
+    check("the mouse button in mouse mode clears again, and mouse mode stays", items(w, "screen") == []
+          and lines() == (False, False) and w.mouse_mode and w.state()["lit"] == ["mouse"], str(w.state()["lit"]))
+    w.bar.undo.click()
     w.bar.undo.click()
     settle(app)
-    check("undo works in mouse mode, and the drawing over the screen follows",
-          items(w, "screen") == ["pen"] and alpha(300, 500) == 0 and alpha(300, 300) > 200, str(items(w, "screen")))
+    check("... and undo goes on from there", items(w, "screen") == ["pen"] and lines() == (True, False),
+          f"{items(w, 'screen')} {lines()}")
     w.bar.home.click()
     settle(app)
-    check("the house button opens ET-Notes, and mouse mode stays", host.opened == 1 and w.mouse_mode, str(host.opened))
+    check("the house button opens ET-Notes; mouse mode and the drawing stay", host.opened == 1 and w.mouse_mode
+          and items(w, "screen") == ["pen"], f"{host.opened} {items(w, 'screen')}")
     w.bar.tools["marker"].click()
     state = w.state()
     check("a pen on the bar draws again: first the drawing and the bar step aside",
@@ -713,23 +761,29 @@ def check_drawing(app: QApplication) -> None:
           and w.tool == "marker" and w.bar.tools["marker"].isChecked()
           and w.pages["screen"].background.pixelColor(5, 5) == QColor(NEW_SCREENS[0]),
           f"grabs {host.grabs}, mouse {state['mouse']}, tool {w.tool}")
-    check("... the drawing, the board's drawing and the area are as they were",
-          items(w, "screen") == ["pen"] and items(w, "white") == ["pen"]
-          and state["crop"] == [600.0, 200.0, 400.0, 300.0] and state["crop_bar"] is not None,
+    check("... with the drawing that was there, and no old area", items(w, "screen") == ["pen"]
+          and items(w, "white") == [] and state["crop"] is None and state["crop_bar"] is None,
           f"{state['items']} {state['crop']}")
     drag(w, line((300, 700), (700, 720)))
     check("the marker draws on the new picture of the screen", items(w, "screen") == ["pen", "marker"],
           str(items(w, "screen")))
-    w.crop_bar.clear.click()
-    w.bar.mouse.click()
+    key(w, Qt.Key.Key_S, "s")
+    drag(w, line((600, 200), (1000, 500)))
+    w.bar.home.click()
     settle(app)
+    check("the house button from drawing keeps the drawing too, but not the area", w.mouse_mode and host.opened == 2
+          and items(w, "screen") == ["pen", "marker"] and w.state()["crop"] is None and w.state()["lit"] == ["mouse"],
+          f"{host.opened} {items(w, 'screen')} {w.state()['crop']}")
     w.bar.boards["white"].click()
     settle(app, 0.4)
     check("a board button in mouse mode draws again, on that board",
-          w.page.name == "white" and not w.mouse_mode and host.grabs == 2 and items(w) == ["pen"],
+          w.page.name == "white" and not w.mouse_mode and host.grabs == 2 and items(w) == [],
           f"{w.page.name} {w.mouse_mode} {host.grabs}")
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    check("... where Ctrl+Z brings back what the mouse button cleared there", items(w) == ["pen"]
+          and items(w, "screen") == ["pen", "marker"], str(w.state()["items"]))
     key(w, Qt.Key.Key_W, "w")
-    w.bar.mouse.click()
+    w.bar.home.click()
     settle(app)
     put_on_clipboard("just text")
     settle(app)
@@ -740,14 +794,29 @@ def check_drawing(app: QApplication) -> None:
           (copied.width(), copied.height()) == (W, H) and copied.pixelColor(5, 5) == QColor(NEW_SCREENS[2])
           and copied.pixelColor(300, 300) != QColor(NEW_SCREENS[2]) and not w.mouse_mode,
           f"{copied.width()} x {copied.height()}, {copied.pixelColor(5, 5).name()}")
+    key(w, Qt.Key.Key_S, "s")
+    drag(w, line((600, 200), (1000, 500)))
     w.bar.mouse.click()
     settle(app)
     check("the hint shows only the first time", not w.ink.toast.isVisible(), w.ink.toast.text())
+    w.bar.tools["box"].click()                               # what brought a big old area back before 1.9.0
+    settle(app, 0.4)
+    check("the box button after the mouse button: a clean page, the box tool, and no old area on it",
+          w.state()["crop"] is None and items(w, "screen") == [] and w.tool == "box" and w.state()["lit"] == ["box"]
+          and w.isVisible(), f"{w.state()['crop']} {w.state()['lit']}")
+    mouse(w, QEvent.Type.MouseButtonPress, (300, 300), LEFT, LEFT)
+    mouse(w, QEvent.Type.MouseMove, (400, 380), NONE, LEFT)
+    w.bar.mouse.click()                                      # with a line still being drawn
+    mouse(w, QEvent.Type.MouseButtonRelease, (400, 380), LEFT, NONE)
+    check("the mouse button while a line is being drawn changes nothing", items(w, "screen") == ["box"]
+          and not w.mouse_mode and w.state()["lit"] == ["box"], f"{items(w, 'screen')} {w.state()['lit']}")
+    w.bar.mouse.click()
+    settle(app)
     w.set_tool("arrow")
     w.set_colour("blue")
     settle(app, 0.4)
     check("two choices while the screen is pictured anew: one picture, and both count",
-          host.grabs == 4 and (w.tool, w.colour) == ("arrow", "blue") and not w.mouse_mode,
+          host.grabs == 5 and (w.tool, w.colour) == ("arrow", "blue") and not w.mouse_mode,
           f"grabs {host.grabs}, {w.tool} {w.colour}")
     w.bar.mouse.click()
     settle(app)
@@ -849,11 +918,11 @@ def check_texts(app: QApplication) -> None:
     check("... and its rolling on after the fingers left does nothing", w.sizes["line"] == before)
     w.size_tip.hide()
     sizes = dict(w.sizes)
-    for letter in "LMS":
+    for letter in "MS":
         key(w, Qt.Key(ord(letter)), letter.lower())
         wheel(w, 1)
-    check("with the laser, the move tool and the area the wheel changes nothing", w.sizes == sizes
-          and w.state()["size_tip"] == "")
+    check("with the move tool and the area the wheel changes nothing", w.sizes == sizes
+          and w.state()["size_tip"] == "" and w.laser_hue == 0)
     key(w, Qt.Key.Key_P, "p")
     w.rec_kind, w.rec_count = "video", 3
     wheel(w, 1)
@@ -861,8 +930,8 @@ def check_texts(app: QApplication) -> None:
           w.sizes["line"] > sizes["line"] and w.state()["size_tip"] == "")
     w.rec_kind, w.rec_count = "", 0
     tips = {name: button.toolTip() for name, button in w.bar.tools.items()}
-    check("the pens' tips say that the wheel changes the size", all("wheel" in tips[name] for name in
-          ("pen", "marker", "arrow", "box", "circle", "text", "eraser")) and "wheel" not in tips["laser"], tips["pen"])
+    check("the pens' tips say that the wheel changes the size", all("bigger" in tips[name] for name in
+          ("pen", "marker", "arrow", "box", "circle", "text", "eraser")) and "bigger" not in tips["laser"], tips["pen"])
     size = w.sizes["line"]
     w.clear()
     w.finish()
@@ -1030,13 +1099,18 @@ def check_texts(app: QApplication) -> None:
     # the boards, and the real desktop
     drag(w, [(900, 600)])
     type_in(w, "on the desktop")
-    w.bar.mouse.click()
+    w.bar.home.click()
     x, y, width, height = w.state()["texts"][-1][1]
     ink = w.ink.picture()
-    check("the mouse button keeps the text over the real desktop", w.mouse_mode and w.state()["texts"][-1][0] ==
+    check("the house button keeps the text over the real desktop", w.mouse_mode and w.state()["texts"][-1][0] ==
           "on the desktop" and any(ink.pixelColor(int(x) + i, int(y) + j).alpha() > 200 and
                                    ink.pixelColor(int(x) + i, int(y) + j).blue() > 200
                                    for i in range(int(width)) for j in range(int(height))))
+    w.bar.mouse.click()
+    gone = items(w, "screen")
+    w.bar.undo.click()
+    check("... the mouse button clears it, and undo brings it back", gone == [] and w.state()["texts"][-1][0] ==
+          "on the desktop" and w.mouse_mode, str(gone))
     w.size_tip.hide()
     before = dict(w.sizes)
     wheel_on(w.bar, 1)
@@ -1061,6 +1135,65 @@ def check_texts(app: QApplication) -> None:
     w.finish()
     check("closing draw mode while typing works", not w.isVisible())
     settle(app)
+
+    # the typing language: a sign at the text shows it, and changes it
+    host = Host("en")
+    w = open_window(host, app)
+    check("without a text being typed there is no sign for the language", w.state()["language"] is None)
+    key(w, Qt.Key.Key_T, "t")
+    drag(w, [(300, 300)])
+    sign, frame = w.state()["language"], w.writing.rect
+    check("the typing language shows at the text: a small sign over its left end", sign is not None and sign[0] == "English"
+          and sign[1][0] == frame.left() and 0 < frame.top() - (sign[1][1] + sign[1][3]) < 12, f"{sign} {frame}")
+    type_in(w, "Hello ")
+    QGuiApplication.inputMethod().localeChanged.emit()       # (nothing changed)
+    host.next_typing_language()                              # what Alt+Shift or Win+Space do ...
+    QGuiApplication.inputMethod().localeChanged.emit()       # ... and what Qt says then
+    check("changing the language with the keyboard changes the sign at once", w.state()["language"][0] == "ئۇيغۇرچە",
+          str(w.state()["language"]))
+    QTest.mouseClick(w.language, LEFT)                       # (as a real click: Qt may give the keys to something else)
+    check("a click on it changes the language, and the keys stay with the text", w.state()["language"][0] == "English"
+          and w.focusWidget() is w.editor and w.writing is not None and w.writing.text == "Hello ",
+          f"{w.state()['language']} {w.state()['writing']} keys: {type(w.focusWidget()).__name__}")
+    key(w.editor, Qt.Key.Key_Space, " ", ctrl)
+    check("... so does Ctrl+Space (and types no space)", w.state()["language"][0] == "ئۇيغۇرچە"
+          and w.writing.text == "Hello ", f"{w.state()['language']} {w.writing.text!r}")
+    check("... the sign says so when the mouse is on it", "Ctrl+Space" in w.language.toolTip(), w.language.toolTip())
+    w.snapshot().save(str(OUT / "language.png"))
+    for kind, held in ((QEvent.Type.MouseButtonPress, RIGHT), (QEvent.Type.MouseButtonRelease, NONE)):
+        spot = QPointF(w.language.rect().center())
+        QApplication.sendEvent(w.language, QMouseEvent(kind, spot, QPointF(w.language.mapToGlobal(spot.toPoint())), RIGHT,
+                                                       held, Qt.KeyboardModifier.NoModifier))
+    check("a right click on it changes nothing", w.writing is not None and w.state()["language"][0] == "ئۇيغۇرچە"
+          and not w.erasing)
+    key(w.editor, Qt.Key.Key_Escape)
+    check("it goes when the text is finished", w.state()["language"] is None and items(w) == ["text"])
+    drag(w, [(900, 500)])
+    type_in(w, "بۇ يەر")
+    sign, frame = w.state()["language"], w.writing.rect
+    check("over a Uyghur text it is at the right end", abs(sign[1][0] + sign[1][2] - frame.right()) <= 1, f"{sign} {frame}")
+    key(w.editor, Qt.Key.Key_Escape)
+    signs = []
+    for spot in ((W // 2, 5), (W // 2, 75), (5, 5), (W - 5, H - 5), (5, H // 2)):
+        drag(w, [spot])
+        type_in(w, "x")
+        sign = QRect(*(round(v) for v in w.state()["language"][1]))
+        signs.append(QRect(0, 0, W, H).contains(sign) and not sign.intersects(w.writing.rect.toRect().adjusted(1, 1, -1, -1))
+                     and not sign.intersects(w.bar.geometry()))
+        key(w.editor, Qt.Key.Key_Escape)
+    check("it is never off the screen, over the text or under the bar", all(signs), str(signs))
+    drag(w, [(300, 600)])
+    w.rec_kind, w.rec_count = "video", 3
+    w.language.refresh()
+    hidden = w.state()["language"]
+    w.rec_kind, w.rec_count = "", 0
+    w.language.refresh()
+    check("while recording it isn't there (it would be in the recording)", hidden is None
+          and w.state()["language"] is not None, str(hidden))
+    host.languages = ["English"]
+    w.language.refresh()
+    check("with one keyboard language only there is no sign", w.state()["language"] is None)
+    w.finish()
 
     # Uyghur: from the right, in its own font; the shortcuts with a Uyghur keyboard
     app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
@@ -1116,6 +1249,292 @@ def check_texts(app: QApplication) -> None:
         w.rec_kind = ""
         w.finish()
     check("the bar fits on small screens too", all(bar <= width for width, bar in fits), str(fits))
+
+
+def hold(app: QApplication, button, seconds: float, to: QPoint | None = None, which=LEFT) -> None:
+    """Holds the mouse button down on a button of the bar, slides to a place (desktop points), and lets go there."""
+    spot = QPointF(button.rect().center())
+
+    def send(kind, pressed, held) -> None:
+        QApplication.sendEvent(button, QMouseEvent(kind, spot, QPointF(button.mapToGlobal(spot.toPoint())), pressed, held,
+                                                   Qt.KeyboardModifier.NoModifier))
+
+    send(QEvent.Type.MouseButtonPress, which, which)
+    settle(app, seconds)
+    if to is not None:
+        spot = QPointF(button.mapFromGlobal(to))
+        send(QEvent.Type.MouseMove, NONE, which)
+    send(QEvent.Type.MouseButtonRelease, which, NONE)
+    settle(app)
+
+
+def wheel_bar(w, button, turns: float, phase=Qt.ScrollPhase.NoScrollPhase) -> None:
+    """The wheel over a button of the bar (Windows' wheel goes from the button to the bar; a made-up one doesn't)."""
+    spot = QPointF(button.geometry().center())
+    QApplication.sendEvent(w.bar, QWheelEvent(spot, QPointF(w.bar.mapToGlobal(spot.toPoint())), QPoint(0, 0),
+                                              QPoint(0, round(120 * turns)), NONE, Qt.KeyboardModifier.NoModifier, phase,
+                                              False))
+
+
+def pixel_beside(picture: QPixmap, right: float) -> QColor:
+    """The colour of the pixel so many points to the right of a picture's middle."""
+    image, ratio = picture.toImage(), picture.devicePixelRatio()
+    return image.pixelColor(round(image.width() / 2 + right * ratio), image.height() // 2)
+
+
+def hue_near(colour: QColor, hue: float) -> bool:
+    away = abs(colour.hslHueF() * 360 - hue) % 360
+    return colour.hslSaturationF() > 0.3 and min(away, 360 - away) <= 14
+
+
+def check_bar(app: QApplication) -> None:
+    """The box button that is held for its other shape, the colours that the wheel makes lighter or darker, and the
+    laser's colour."""
+    host = Host("en")
+    w = open_window(host, app)
+    box, more = w.bar.tools["box"], w.bar.more
+
+    # the box button: held, it shows its other shape
+    box.click()
+    drag(w, line((200, 200), (400, 350)))
+    check("a click on the box button draws boxes as always; nothing opens", items(w) == ["box"] and not more.isVisible())
+    key(w, Qt.Key.Key_P, "p")
+    check("its tip says that holding it gives more shapes", "Hold" in box.toolTip() and box.toolTip().startswith("Box"),
+          box.toolTip())
+    hold(app, box, 0.6)
+    state = w.state()
+    spot, place = state["bar_buttons"]["box"], more.geometry()
+    check("holding it opens the box with round corners, right below the button", state["more"] is not None
+          and state["more"]["shape"] == "rbox" and abs(place.center().x() - (spot[0] + spot[2] / 2)) <= 1
+          and 0 < place.top() - (state["bar"][1] + state["bar"][3]) < 12, f"{state['more']} {place} {spot}")
+    check("... letting go of the button isn't a click: it stays open, and the pen stays", w.tool == "pen"
+          and state["lit"] == ["pen"], str(state["lit"]))
+    picture = w.snapshot()
+    p = QPainter(picture)
+    p.drawPixmap(more.pos(), more.grab())
+    p.end()
+    picture.save(str(OUT / "more-shapes.png"))
+    more.button.click()
+    state = w.state()
+    check("a click on it picks the box tool with round corners, and it goes", state["more"] is None
+          and (w.tool, w.box) == ("box", "rbox") and state["lit"] == ["box"] and "round" in box.toolTip(),
+          f"{w.tool} {w.box} {box.toolTip()!r}")
+    w.sizes["line"] = 4.0
+    drag(w, line((600, 200), (900, 400)))
+    page = w.picture()
+
+    def red(x: int, y: int) -> bool:
+        return reddish(page.pixelColor(x, y))
+
+    check("it draws a box with round corners", items(w) == ["box", "rbox"] and red(750, 200) and red(600, 300)
+          and red(900, 300) and red(750, 400) and not any(red(x, y) for x in (601, 899) for y in (201, 399)),
+          str(items(w)))
+    check("... and the square one still has square corners", red(200, 200) and red(400, 350))
+    drag(w, line((1000, 200), (1200, 260)), mods=Qt.KeyboardModifier.ShiftModifier)
+    rect = w.page.items[-1].path.boundingRect()
+    check("Shift makes it as wide as high", abs(rect.width() - rect.height()) < 0.5, f"{rect.width()} {rect.height()}")
+    for start, end, width in (((100, 600), (108, 606), 4.0), ((200, 600), (500, 620), 24.0), ((600, 600), (900, 602), 80.0)):
+        w.sizes["line"] = width                              # tiny, flat, and with a line as thick as can be
+        drag(w, line(start, end))
+    check("tiny and flat ones and very thick lines work too", items(w)[-3:] == ["rbox"] * 3 and w.grab().width() == W)
+    w.sizes["line"] = 4.0
+    key(w, Qt.Key.Key_E, "e")
+    before = len(items(w))
+    drag(w, line((740, 300), (760, 300)))
+    inside = len(items(w))
+    drag(w, line((740, 180), (740, 220)))
+    check("the eraser takes it by its line, not by its middle", (before, inside, len(items(w))) == (6, 6, 5),
+          f"{before} {inside} {len(items(w))}")
+    hold(app, box, 0.6)
+    offered = w.state()["more"]
+    key(w, Qt.Key.Key_Escape)
+    check("then holding the button offers the square one; Esc closes that and nothing else", offered is not None
+          and offered["shape"] == "box" and w.state()["more"] is None and w.isVisible() and w.box == "rbox", str(offered))
+    hold(app, box, 0.6, to=more.geometry().center())
+    check("holding, sliding onto the other shape and letting go there chooses it", (w.tool, w.box) == ("box", "box")
+          and w.state()["more"] is None, f"{w.tool} {w.box}")
+    key(w, Qt.Key.Key_P, "p")
+    hold(app, box, 0.6, to=QPoint(300, 700))
+    check("letting go somewhere else chooses nothing", (w.tool, w.box) == ("pen", "box") and w.state()["more"] is None)
+    ways = {}
+    for name, close in (("a click on the drawing", lambda: drag(w, [(300, 700)])),
+                        ("a tool's key", lambda: key(w, Qt.Key.Key_H, "h")),
+                        ("another button", lambda: w.bar.colours["red"].click()),
+                        ("the mouse button", lambda: w.bar.mouse.click()),
+                        ("the mouse away from it", lambda: (QApplication.sendEvent(box, QEvent(QEvent.Type.Leave)),
+                                                            settle(app, draw.MORE_AWAY_MS / 1000 + 0.3)))):
+        hold(app, box, 0.6, which=RIGHT if name == "a tool's key" else LEFT)
+        opened = w.state()["more"] is not None
+        close()
+        settle(app)
+        ways[name] = (opened, w.state()["more"] is None)
+    check("it closes with a click on the drawing, a key, another button, or when the mouse goes away; a right click "
+          "opens it too", all(way == (True, True) for way in ways.values()), str(ways))
+    check("... in mouse mode it can be opened as well", w.mouse_mode)
+    hold(app, box, 0.6)
+    more.button.click()
+    settle(app, 0.4)
+    check("... and choosing there draws again, with that shape", not w.mouse_mode and (w.tool, w.box) == ("box", "rbox"),
+          f"{w.mouse_mode} {w.tool} {w.box}")
+    w.finish()
+    w = open_window(host, app)
+    w.set_tool("box")
+    drag(w, line((200, 200), (400, 350)))
+    check("the shape is remembered for the next time", w.box == "rbox" and items(w) == ["rbox"]
+          and "round" in w.bar.tools["box"].toolTip(), f"{w.box} {items(w)}")
+    w.finish()
+
+    # the colours: the wheel over one makes it lighter or darker
+    host = Host("en")
+    w = open_window(host, app)
+    dots, plain = w.bar.colours, {name: QColor(value).name() for name, value in draw.COLOURS.items()}
+    check("the colours start as they always were", all(w.shade(name).name() == plain[name] for name in plain)
+          and w.state()["shades"] == {})
+    drag(w, line((200, 300), (420, 300)))
+    wheel_bar(w, dots["red"], 1)
+    up = (w.state()["size_tip"], w.colour_value())
+    wheel_bar(w, dots["red"], 1)
+    wheel_bar(w, dots["red"], 1)
+    state = w.state()
+    red_, light = QColor(plain["red"]), w.colour_value()
+    check("the wheel over a colour makes it lighter, a tenth each turn, and says how much", up[0] == "+10 %"
+          and state["size_tip"] == "+30 %" and state["shades"] == {"red": 3.0}
+          and red_.lightness() < up[1].lightness() < light.lightness(), f"{up[0]} {state['size_tip']} {light.name()}")
+    check("... its dot on the bar shows it", pixel_beside(dots["red"].grab(), 0) == light,
+          f"{pixel_beside(dots['red'].grab(), 0).name()} {light.name()}")
+    drag(w, line((200, 400), (420, 400)))
+    page = w.picture()
+    check("... the pen draws with it, and what was drawn before keeps its colour", page.pixelColor(300, 400) == light
+          and page.pixelColor(300, 300) == red_ and w.sizes["line"] == 4, page.pixelColor(300, 400).name())
+    wheel_bar(w, dots["red"], -5)
+    dark, tip = w.colour_value(), w.state()["size_tip"]
+    check("the other way it gets darker", tip == "−20 %" and dark.lightness() < red_.lightness(), f"{tip} {dark.name()}")
+    wheel_bar(w, dots["red"], 2)
+    check("... and in the middle it is the colour itself again", w.colour_value().name() == plain["red"]
+          and w.state()["size_tip"] == "0 %" and w.state()["shades"] == {}, w.state()["size_tip"])
+    ends = {}
+    for name in plain:
+        wheel_bar(w, dots[name], 30)
+        lightest = w.shades[name]
+        wheel_bar(w, dots[name], -60)
+        ends[name] = (w.shades[name], lightest, w.colour == name)
+        wheel_bar(w, dots[name], -w.shades[name])
+    check("there is a lightest and a darkest one of each, never plain white or black (white only gets darker, black "
+          "lighter); the wheel picks the colour, too", ends == {name: (*draw.SHADES.get(name, draw.SHADE_RANGE), True)
+                                                                for name in plain}, str(ends))
+    key(w, Qt.Key.Key_E, "e")
+    wheel_bar(w, dots["blue"], 1)
+    check("with the eraser it also picks the pen, as a click on a colour does", (w.tool, w.colour) == ("pen", "blue"),
+          f"{w.tool} {w.colour}")
+    for _ in range(8):
+        wheel_bar(w, dots["blue"], 0.125)
+    wheel_bar(w, dots["blue"], 3, Qt.ScrollPhase.ScrollMomentum)
+    check("a touchpad's small steps add up, and its rolling on does nothing", abs(w.shades["blue"] - 2) < 0.01,
+          str(w.shades["blue"]))
+    key(w, Qt.Key.Key_T, "t")
+    drag(w, [(300, 600)])
+    type_in(w, "light blue")
+    wheel_bar(w, dots["blue"], 2)
+    check("the text being typed changes at once", w.tool == "text" and w.state()["writing"]["colour"] ==
+          draw.shaded("blue", 4).name(), str(w.state()["writing"]))
+    key(w.editor, Qt.Key.Key_Escape)
+    wheel_bar(w, dots["blue"], -6)
+    x, y, width, height = w.state()["texts"][0][1]
+    kept = w.state()["texts"][0][2]
+    drag(w, [(x + width / 2, y + height / 2)])
+    check("a finished text keeps its colour, and opened again it gives it to the bar", kept == draw.shaded("blue", 4).name()
+          and w.writing is not None and w.shades["blue"] == 4 and w.state()["writing"]["colour"] == kept
+          and pixel_beside(dots["blue"].grab(), 0).name() == kept, f"{kept} {w.shades['blue']}")
+    key(w.editor, Qt.Key.Key_Escape)
+    w.bar.mouse.click()
+    settle(app)
+    wheel_bar(w, dots["green"], 2)
+    state = w.state()
+    check("it works in mouse mode too, and stays in it", w.mouse_mode and state["size_tip"] == "+20 %"
+          and (w.colour, w.shades["green"]) == ("green", 2.0) and not state["returning"], state["size_tip"])
+    w.size_tip.hide()
+    w.rec_kind, w.rec_count = "video", 3
+    wheel_bar(w, dots["green"], 1)
+    check("while recording nothing shows at the mouse (it would be in the recording)", w.shades["green"] == 3
+          and w.state()["size_tip"] == "")
+    w.rec_kind, w.rec_count = "", 0
+    check("the colours' tips say so", all("lighter or darker" in dot.toolTip() for dot in dots.values()),
+          dots["red"].toolTip())
+    w.bar.tools["pen"].click()
+    settle(app, 0.4)
+    w.shades["white"], w.colour = -9.0, "white"              # a white as dark as can be ...
+    key(w, Qt.Key.Key_W, "w")
+    white = w.colour
+    key(w, Qt.Key.Key_W, "w")
+    w.shades["white"], w.colour = 0.0, "white"
+    key(w, Qt.Key.Key_W, "w")
+    check("a pen that can be seen on a board keeps its colour there; plain white on white becomes black",
+          (white, w.colour) == ("white", "black"), f"{white} {w.colour}")
+    w.shades.update(red=-2.0)
+    w.finish()
+    w = open_window(host, app)
+    check("the shades are remembered for the next time, also on the bar", w.state()["shades"] ==
+          {"red": -2.0, "green": 3.0, "blue": 4.0} and pixel_beside(w.bar.colours["red"].grab(), 0) == draw.shaded("red", -2),
+          str(w.state()["shades"]))
+    w.finish()
+
+    # the laser: the wheel goes through the colours of the colour circle
+    host = Host("en")
+    w = open_window(host, app)
+    laser, sizes = w.bar.tools["laser"], dict(w.sizes)
+    check("the laser starts red", w.laser_hue == 0 and hue_near(pixel_beside(laser.grab(), 4), 0),
+          pixel_beside(laser.grab(), 4).name())
+    key(w, Qt.Key.Key_L, "l")
+    wheel(w, 1)
+    first = (w.laser_hue, w.state()["size_tip"])
+    wheel(w, 7)
+    check("with the laser the wheel changes its colour, 15 of the circle's 360 degrees each turn, and shows it",
+          first == (15.0, "15°") and w.laser_hue == 120 and w.state()["size_tip"] == "120°" and w.sizes == sizes,
+          f"{first} {w.laser_hue} {w.state()['size_tip']}")
+    check("... the dot at the mouse is green now", hue_near(pixel_beside(w.cursor().pixmap(), 5), 120),
+          pixel_beside(w.cursor().pixmap(), 5).name())
+    mouse(w, QEvent.Type.MouseButtonPress, (300, 700), LEFT, LEFT)
+    for point in line((300, 700), (700, 700), 20):
+        mouse(w, QEvent.Type.MouseMove, point, NONE, LEFT)
+    green = w.grab().toImage().pixelColor(500, 703)
+    w.snapshot().save(str(OUT / "laser-green.png"))
+    wheel(w, 8)
+    blue = w.grab().toImage().pixelColor(500, 703)
+    mouse(w, QEvent.Type.MouseButtonRelease, (700, 700), LEFT, NONE)
+    check("... and so is its line, which changes while it is drawn (here to blue)", hue_near(green, 120)
+          and hue_near(blue, 240) and w.laser_hue == 240, f"{green.name()} {blue.name()}")
+    wheel(w, 9)
+    round_ = w.laser_hue
+    wheel(w, -1)
+    check("the colours go round: after pink comes red again, both ways", (round_, w.laser_hue) == (15.0, 0.0),
+          f"{round_} {w.laser_hue}")
+    wheel(w, -1)
+    check("... backwards from red it is pink", w.laser_hue == 345, str(w.laser_hue))
+    for _ in range(8):
+        QApplication.sendEvent(w, QWheelEvent(QPointF(800, 450), QPointF(800, 450), QPoint(0, 0), QPoint(0, 15), NONE,
+                                              Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+    check("a touchpad's small steps add up to a turn", w.laser_hue in (0.0, 360.0) or w.laser_hue < 0.01, str(w.laser_hue))
+    key(w, Qt.Key.Key_Plus, "+")
+    key(w, Qt.Key.Key_Plus, "+")
+    key(w, Qt.Key.Key_Minus, "-")
+    check("the + and - keys do the same", w.laser_hue == 15, str(w.laser_hue))
+    key(w, Qt.Key.Key_P, "p")
+    wheel_bar(w, laser, 3)
+    check("the wheel over the laser's button changes it too, and the pen stays as it is", w.laser_hue == 60
+          and w.tool == "pen" and w.sizes == sizes and hue_near(pixel_beside(laser.grab(), 4), 60),
+          f"{w.laser_hue} {w.tool} {pixel_beside(laser.grab(), 4).name()}")
+    w.bar.mouse.click()
+    settle(app)
+    wheel_bar(w, laser, 4)
+    check("... in mouse mode as well", w.laser_hue == 120 and w.mouse_mode and not w.state()["returning"])
+    check("its tip says so", "another colour" in laser.toolTip(), laser.toolTip())
+    laser.click()
+    settle(app, 0.4)
+    w.finish()
+    w = open_window(host, app)
+    check("the laser's colour is remembered for the next time", w.laser_hue == 120 and w.tool == "laser"
+          and hue_near(pixel_beside(w.cursor().pixmap(), 5), 120), f"{w.laser_hue} {w.tool}")
+    w.finish()
 
 
 def check_recording(app: QApplication) -> None:
@@ -1301,7 +1720,8 @@ def check_languages(app: QApplication) -> None:
                       "draw_save_failed", "draw_no_picture", "draw_crop_hint", "draw_crop_clear", "draw_mouse",
                       "draw_mouse_hint", "draw_home", "draw_record", "draw_gif", "draw_rec_cancel", "rec_saved_video",
                       "rec_saved_gif", "rec_failed", "rec_no_media", "draw_save_type", "picture_type_now",
-                      "draw_text_hint", "draw_wheel"]
+                      "draw_text_hint", "draw_wheel", "draw_rbox", "draw_box_more", "draw_shade", "draw_hue",
+                      "draw_crop_off", "draw_language"]
                    + [f"picture_{kind}{end}" for kind in pictures.TYPES for end in ("", "_short")]
                    if name not in tnotes.load_locales().get(lang, {})]
         check(f"every draw mode text is there in {lang}", not missing, ", ".join(missing))

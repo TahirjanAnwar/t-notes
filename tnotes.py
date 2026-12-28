@@ -48,7 +48,7 @@ APP_NAME = "ET-Notes"
 OLD_NAME = "T-Notes"              # the name until 1.6.0: the data folder and the start-with-Windows entry keep it
 STARTER = "T-Notes.exe"           # a copy from GitHub: the small starter setup.cmd builds (setup.cmd, launcher/)
 APP_ID = "TProduction.TNotes"
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 IS_WINDOWS = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 FROZEN = bool(getattr(sys, "frozen", False))          # the built ET-Notes.exe / ET-Notes.app (tnotes.spec)
@@ -3295,6 +3295,12 @@ class TNotes(QObject):
     def text_font(self, text: str, size: float) -> QFont:
         return self.fonts.text(text, size)
 
+    def typing_language(self) -> str:
+        return keys.typing_language()
+
+    def next_typing_language(self) -> None:
+        keys.next_typing_language()
+
     def pictures_folder(self) -> Path:
         """Pictures\\ET-Notes, where Save puts drawings. A test copy keeps them in its own folder instead."""
         if os.environ.get("T_NOTES_HOME"):
@@ -4194,8 +4200,8 @@ class TNotes(QObject):
                                                     QPointF(edge + side * 8, task.center().y() + 4)]),
             draw.Stroke("circle", colour["blue"], 4, [pen.topLeft() + QPointF(-9, -9),
                                                       pen.bottomRight() + QPointF(9, 9)]),
-            draw.Stroke("box", colour["green"], 4, [clip.topLeft() + QPointF(-4, -3),
-                                                    clip.bottomRight() + QPointF(4, 3)]),
+            draw.Stroke("rbox", colour["green"], 4, [clip.topLeft() + QPointF(-4, -3),
+                                                     clip.bottomRight() + QPointF(4, 3)]),
             draw.TextBox(canvas.text_font, canvas.page, QRectF(canvas.rect()),
                          QPointF(edge + side * 230, task.center().y() + 122), colour["red"], 26,
                          "ئاۋۋال بۇنى قىلىڭ" if self.lang == "ug" else "Do this first")]

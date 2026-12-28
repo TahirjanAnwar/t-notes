@@ -10,15 +10,19 @@ It works them with real keystrokes and checks that:
   - a second start shows the first copy's window; after a restart everything is still there, the text size too
   - draw mode (test shortcut Ctrl+Alt+F12), with the real mouse and keys: lines, keys for tools and colours, the
     right button rubs out, Ctrl+Z, the white board, pasting and moving a picture, Ctrl+C, Ctrl+S, the area (make,
-    move and resize it; Ctrl+C, its Copy button and Ctrl+S take only that part; its remove button and Esc take it
-    away), Esc and the pen button (ET-Notes steps aside and comes back). Copy and save only run on the white board,
-    so no picture of the real screen is copied or saved; the mouse goes back where it was.
+    move and resize it; Ctrl+C, its Copy button and Ctrl+S take only that part; its remove button, its button on the
+    bar and Esc take it away), Esc and the pen button (ET-Notes steps aside and comes back). Copy and save only run on
+    the white board, so no picture of the real screen is copied or saved; the mouse goes back where it was.
   - the real mouse wheel changes the pen's size, over the board and over the bar's buttons, and the new size shows next
-    to the mouse; the text button, a click on the white board and real typing (Uyghur too) make a text box; the wheel
-    and a colour change it while typing; Esc finishes it, a click opens it again, dragging moves it
-  - the draw bar's mouse button over Notepad: the drawing stays over the screen, a real click goes through it to
-    Notepad and typing goes there; a pen on the bar draws again. The house button and the ET-Notes shortcut open
-    ET-Notes and keep the drawing; the draw shortcut draws again; the close button ends it all.
+    to the mouse; over a colour it makes that lighter or darker, and with the laser it changes the laser's colour; the
+    box button held down offers the box with round corners
+  - the text button, a click on the white board and real typing (Uyghur too) make a text box; the wheel and a colour
+    change it while typing; the language sign at it changes the keyboard's language (and back again; only where
+    Windows has more than one); Esc finishes it, a click opens it again, dragging moves it
+  - the draw bar's mouse button over Notepad clears the drawing and the area; undo brings the drawing back, over the
+    real screen: a real click goes through it to Notepad and typing goes there; a pen on the bar draws again. The house
+    button and the ET-Notes shortcut open ET-Notes and keep the drawing; the draw shortcut draws again; no old area
+    comes back; the close button ends it all.
   - recording, for real: a GIF of the white board (3, 2, 1; a line drawn meanwhile is in it, the bar and the 3, 2, 1
     are not; it stops by itself after 5 seconds and lands on the clipboard as a file), and a video of an area
     strictly inside the test's own Notepad while typing there (the typing and the drawing are in it, the bar and the
@@ -43,7 +47,7 @@ or picture) and never touches the real ET-Notes data or the start-with-Windows l
 
 With --exe it checks the built one-file ET-Notes.exe instead of tnotes.py, and also that the exe would start with
 Windows from its own place and leaves no unpacked files behind in the temp folder.
---only text checks just the mouse wheel and the text boxes (under a minute).
+--only text checks just the mouse wheel, the box button and the text boxes (under a minute).
 --idle 60 starts only after nobody has touched the keyboard or mouse for 60 seconds (instead of 4), so that it doesn't
 take the mouse from somebody who is just reading. It also waits while the real ET-Notes is in draw mode.
 """
@@ -126,7 +130,7 @@ DWMWA_CLOAKED = 14
 SRCCOPY, CAPTUREBLT = 0x00CC0020, 0x40000000
 WM_GETTEXT = 0x000D
 BLUE = (0x0a, 0x84, 0xff)                         # draw mode's blue (key 4)
-DRAW_WINDOWS = ("ET-Notes - draw bar", "ET-Notes - drawing")
+DRAW_WINDOWS = ("ET-Notes - draw bar", "ET-Notes - drawing", "ET-Notes - shapes")
 gdi32 = ctypes.WinDLL("gdi32")
 dwmapi = ctypes.WinDLL("dwmapi")
 dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
@@ -524,6 +528,14 @@ def wait_for(test, timeout: float, what: str):
     raise Stop(f"timed out waiting for: {what} (last state: {json.dumps(last, ensure_ascii=False)[:300]})")
 
 
+def state_when(test, timeout: float = 3) -> dict:
+    """The state as soon as it is as expected, or as it is after a while: the check after it then says what is wrong."""
+    end = time.time() + timeout
+    while not test(state := command("state")) and time.time() < end:
+        time.sleep(0.1)
+    return state
+
+
 def in_front(state) -> bool:
     return state["visible"] and state["foreground"] == state["window"]
 
@@ -560,16 +572,39 @@ def wait_command(name: str, test, timeout: float, what: str):
     raise Stop(f"timed out waiting for: {what} (last: {json.dumps(last, ensure_ascii=False)[:300]})")
 
 
-def click_bar(name: str) -> None:
-    """A real click on a button of the draw bar, made only when Windows says the bar is what is there."""
+def centre_of(d: dict, box: list[float]) -> tuple[int, int]:
+    """The middle of something draw mode told the place of, in screen pixels."""
+    return tuple(round((d["geometry"][i] + box[i] + box[i + 2] / 2) * d["ratio"]) for i in (0, 1))
+
+
+def bar_spot(name: str) -> tuple[int, int]:
+    """Where a button of the draw bar is on the screen, when Windows says the bar is what is there."""
     d = command("draw_state")
-    gx, gy = d["geometry"][:2]
-    bx, by, bw, bh = d["bar_buttons"][name]
-    x, y = round((gx + bx + bw / 2) * d["ratio"]), round((gy + by + bh / 2) * d["ratio"])
+    x, y = centre_of(d, d["bar_buttons"][name])
     there = root_at(x, y)
     if not d["bar_window"] or there != d["bar_window"]:
         raise Stop(f"the draw bar isn't where its {name} button should be (there: {describe(there)})")
-    mouse_drag([(x, y)])
+    return x, y
+
+
+def click_bar(name: str) -> None:
+    """A real click on a button of the draw bar."""
+    mouse_drag([bar_spot(name)])
+
+
+def hold_bar(name: str, seconds: float, to: tuple[int, int] | None = None) -> None:
+    """Holds the real mouse button down on a button of the draw bar, and lets it go there or somewhere else."""
+    mouse(MOUSE_MOVE, *bar_spot(name))
+    time.sleep(0.05)
+    mouse(MOUSE_BUTTONS["left"][0])
+    try:
+        time.sleep(seconds)
+        if to is not None:
+            mouse(MOUSE_MOVE, *to)
+            time.sleep(0.1)
+    finally:
+        mouse(MOUSE_BUTTONS["left"][1])
+    time.sleep(0.2)
 
 
 def video_facts(path: Path) -> dict:
@@ -731,6 +766,16 @@ def check_draw_mode() -> None:
           d["open"] and d["crop"] is None and d["crop_bar"] is None, f"{d['crop']} {d['crop_bar']}")
     must_be_front(window, "draw mode")
     mouse_drag(track((300, 250), (500, 400)))
+    d = command("draw_state")
+    made = d["crop"] is not None and d["lit"] == ["crop"]
+    click_bar("crop")
+    d = command("draw_state")
+    check("a real click on the area's button turns it off: the area is gone, the tool from before is back",
+          made and d["open"] and d["crop"] is None and d["crop_bar"] is None and d["lit"] == ["move"],
+          f"made: {made}, then {d['crop']} {d['lit']}")
+    click_bar("crop")
+    must_be_front(window, "draw mode")
+    mouse_drag(track((300, 250), (500, 400)))
     made = command("draw_state")["crop"] is not None
     keys_to_drawing(VK_ESCAPE)
     d = command("draw_state")
@@ -804,6 +849,49 @@ def check_wheel_and_text() -> None:
     d = command("draw_state")
     check("a line drawn now is that thick", d["widths"] == [d["sizes"]["line"]], f"{d['widths']} {d['sizes']['line']}")
 
+    wheel_at(*bar_spot("colour-blue"), 3, d["bar_window"])
+    d = command("draw_state")
+    check("the real wheel over a colour makes it lighter, says how much, and picks it", d["shades"] == {"blue": 3.0}
+          and d["colour"] == "blue" and d["size_tip"] == "+30 %" and d["ink_colour"] != "#0a84ff",
+          f"{d['shades']} {d['colour']} {d['size_tip']!r} {d['ink_colour']}")
+    wheel_at(*bar_spot("colour-blue"), -3, d["bar_window"])
+    d = command("draw_state")
+    check("... and the other way darker, here to the colour itself again", d["shades"] == {}
+          and d["ink_colour"] == "#0a84ff", f"{d['shades']} {d['ink_colour']}")
+    must_be_front(window, "draw mode")
+    winkeys.combo(ord("L"))
+    wheel_at(*at(gw / 2, gh / 2), 4, window)
+    d = command("draw_state")
+    seen = [(d["laser_hue"], d["size_tip"])]
+    for turns in (-2, -2):
+        wheel_at(*bar_spot("laser"), turns, d["bar_window"])
+        d = command("draw_state")
+        seen.append((d["laser_hue"], d["size_tip"]))
+    check("with the laser the real wheel changes its colour, over the bar's laser button too", d["tool"] == "laser"
+          and seen == [(60, "60°"), (30, "30°"), (0, "0°")], str(seen))
+
+    hold_bar("box", 0.7)
+    d = wait_draw(lambda s: s["more"] is not None, 2, "the box button's other shape")
+    place = centre_of(d, d["more"]["button"])
+    check("the real mouse button held down on the box button shows the box with round corners below it",
+          d["more"]["shape"] == "rbox" and d["tool"] == "laser" and root_at(*place) == d["more"]["window"],
+          f"{d['more']} {d['tool']} there: {describe(root_at(*place))}")
+    if root_at(*place) != d["more"]["window"]:
+        raise Stop("something else is where the other shape should be, so no click was made")
+    mouse_drag([place])
+    d = command("draw_state")
+    check("... a real click on it picks it", d["more"] is None and (d["tool"], d["box"], d["lit"]) == ("box", "rbox", ["box"]),
+          f"{d['more']} {d['tool']} {d['box']}")
+    must_be_front(window, "draw mode")
+    mouse_drag([at(gw * 0.6 + i * 15, gh * 0.6 + i * 8) for i in range(15)])
+    d = command("draw_state")
+    check("... and the mouse draws one (the keys stayed with draw mode)", d["items"]["white"] == ["pen", "rbox"],
+          str(d["items"]["white"]))
+    hold_bar("box", 0.7, to=place)
+    d = command("draw_state")
+    check("holding it, sliding onto the other shape and letting go there picks the square one", d["more"] is None
+          and (d["tool"], d["box"]) == ("box", "box"), f"{d['more']} {d['tool']} {d['box']}")
+
     click_bar("colour-red")
     click_bar("text")
     d = wait_draw(lambda s: s["tool"] == "text" and s["colour"] == "red", 3, "the text tool")
@@ -818,6 +906,24 @@ def check_wheel_and_text() -> None:
     d = wait_draw(lambda s: s["writing"] and s["writing"]["text"] == "Press 4 here", 3, "the typed text")
     check("real typing goes into it (P and 4 don't pick a tool or a colour)", (d["tool"], d["colour"]) == ("text", "red"),
           f"{d['tool']} {d['colour']}")
+    count = len(winkeys.keyboards())
+    if count < 2:
+        check("with one keyboard language in Windows there is no language sign", d["language"] is None, str(d["language"]))
+    else:
+        names, text = [d["language"][0] if d["language"] else ""], d["writing"]["text"]
+        for _ in range(count):                               # through all of them, back to the first
+            d = command("draw_state")
+            if not d["language"]:
+                break
+            place = centre_of(d, d["language"][1])
+            if root_at(*place) != window:
+                raise Stop(f"the language sign isn't on top (there: {describe(root_at(*place))}), so no click was made")
+            mouse_drag([place])
+            d = command("draw_state")
+            names.append(d["language"][0] if d["language"] else "")
+        check("a real click on the language sign at the text changes the keyboard's language, each time; the text stays",
+              all(names) and names[0] == names[-1] and names[0] != names[1] and d["writing"] is not None
+              and d["writing"]["keys"] and d["writing"]["text"] == text, f"{names} {d['writing']}")
     size = d["writing"]["size"]
     tx, ty, tw, th = d["writing"]["rect"]
     wheel_at(*at(tx + tw / 2, ty + th / 2), 3, window)
@@ -834,7 +940,7 @@ def check_wheel_and_text() -> None:
     must_be_front(window, "draw mode")
     winkeys.combo(VK_ESCAPE)
     d = wait_draw(lambda s: s["writing"] is None, 3, "Esc to finish the text")
-    check("Esc finishes the text, and draw mode stays", d["open"] and d["items"]["white"] == ["pen", "text"],
+    check("Esc finishes the text, and draw mode stays", d["open"] and d["items"]["white"] == ["pen", "rbox", "text"],
           str(d["items"]["white"]))
     command(f"draw_grab {OUT / 'text-done.png'}")
     tx, ty, tw, th = d["texts"][0][1]
@@ -858,9 +964,9 @@ def check_wheel_and_text() -> None:
 
 
 def check_mouse_mode(pad: int) -> None:
-    """The draw bar's mouse button (the normal mouse for other windows, while the drawing and the bar stay) and its
-    house button, with real clicks, over the test's own Notepad. A click is only made where Windows says it lands
-    on Notepad or on the draw bar; keys only go to the window that is in front."""
+    """The draw bar's mouse button (it clears the screen, and gives the normal mouse to the other windows, while the bar
+    stays) and its house button (which keeps the drawing), with real clicks, over the test's own Notepad. A click is
+    only made where Windows says it lands on Notepad or on the draw bar; keys only go to the window that is in front."""
     screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     if not winkeys.focus_window(pad, 2.0):
         raise Stop("couldn't bring Notepad to the front")
@@ -871,21 +977,19 @@ def check_mouse_mode(pad: int) -> None:
     must_be_front(pad, "Notepad")
     winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
     d = wait_draw(drawing_in_front, 5, "draw mode over Notepad")
-    window, ratio = d["window"], d["ratio"]
-    gx, gy = d["geometry"][:2]
-
-    def bar_click(name: str) -> None:
-        """A real click on a button of the draw bar, made only when the bar is what is there."""
-        d = command("draw_state")
-        bx, by, bw, bh = d["bar_buttons"][name]
-        x, y = round((gx + bx + bw / 2) * ratio), round((gy + by + bh / 2) * ratio)
-        there = root_at(x, y)
-        if not d["bar_window"] or there != d["bar_window"]:
-            raise Stop(f"the draw bar isn't where its {name} button should be (there: {describe(there)})")
-        mouse_drag([(x, y)])
+    window = d["window"]
 
     def line(y: int) -> list[tuple[int, int]]:
         return [(ex + ew // 4 + ew // 2 * i // 14, y) for i in range(15)]
+
+    def area_over_notepad() -> bool:
+        """Makes an area over Notepad, with S and the mouse."""
+        must_be_front(window, "draw mode")
+        winkeys.combo(ord("S"))
+        time.sleep(0.25)
+        must_be_front(window, "draw mode")
+        mouse_drag([(ex + ew * n // 8, ey + eh * n // 8) for n in range(1, 8)])
+        return command("draw_state")["crop"] is not None
 
     line_y = ey + eh * 6 // 10
     must_be_front(window, "draw mode")
@@ -898,14 +1002,23 @@ def check_mouse_mode(pad: int) -> None:
     check("draw mode over Notepad: a blue line on it", d["items"]["screen"] == ["pen"] and d["colour"] == "blue",
           f"{d['items']} {d['colour']}")
 
-    bar_click("mouse")
+    made = area_over_notepad()
+    click_bar("mouse")
     d = wait_draw(lambda s: s["mouse"] and s["ink"] and not s["visible"], 3, "mouse mode")
-    check("the mouse button: the drawing window goes away; the drawing and the bar stay",
-          d["bar_shown"] and d["items"]["screen"] == ["pen"], str(d["items"]))
+    check("the mouse button: the drawing window goes away, the bar stays; the drawing and the area are cleared",
+          made and d["bar_shown"] and d["items"]["screen"] == [] and d["crop"] is None and d["lit"] == ["mouse"],
+          f"area made: {made}, then {d['items']} {d['crop']} {d['lit']}")
     time.sleep(0.4)
+    on_line = screen_pixel(ex + ew // 2, line_y)
+    check("... nothing is left over the real screen: Notepad shows where the line was",
+          near_colour(on_line, (255, 255, 255)), str(on_line))
+    click_bar("undo")
+    time.sleep(0.4)
+    d = command("draw_state")
     on_line, beside = screen_pixel(ex + ew // 2, line_y), screen_pixel(ex + ew // 2, line_y + eh // 8)
-    check("... the line still shows over the real screen, and Notepad shows around it",
-          near_colour(on_line, BLUE) and near_colour(beside, (255, 255, 255)), f"line {on_line}, beside {beside}")
+    check("undo brings the line back, over the real screen, and Notepad shows around it",
+          d["mouse"] and d["items"]["screen"] == ["pen"] and near_colour(on_line, BLUE)
+          and near_colour(beside, (255, 255, 255)), f"{d['items']} line {on_line}, beside {beside}")
     x, y = ex + ew // 3, ey + eh // 5
     there = root_at(x, y)
     check("Windows sees Notepad under the drawing: the drawing lets the mouse through", there == pad, describe(there))
@@ -923,9 +1036,9 @@ def check_mouse_mode(pad: int) -> None:
           "mouse mode" in notepad_text(pad) and d["mouse"] and d["ink"] and d["bar_shown"],
           repr(notepad_text(pad)[:40]))
 
-    bar_click("pen")
+    click_bar("pen")
     d = wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "the pen button to draw again")
-    check("a pen on the bar: drawing again, in front, with the old drawing",
+    check("a pen on the bar: drawing again, in front, with the drawing that was there",
           d["tool"] == "pen" and d["items"]["screen"] == ["pen"] and not d["ink"] and d["bar_shown"],
           f"{d['tool']} {d['items']}")
     must_be_front(window, "draw mode")
@@ -933,7 +1046,7 @@ def check_mouse_mode(pad: int) -> None:
     d = command("draw_state")
     check("... and the mouse draws again", d["items"]["screen"] == ["pen", "pen"], str(d["items"]))
 
-    bar_click("home")
+    click_bar("home")
     wait_for(in_front, 5, "ET-Notes from the house button")
     d = command("draw_state")
     check("the house button opens ET-Notes in front; the drawing and the bar stay, with the normal mouse",
@@ -968,9 +1081,17 @@ def check_mouse_mode(pad: int) -> None:
     winkeys.combo(VK_F12, winkeys.VK_CONTROL, winkeys.VK_MENU)
     wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "the draw shortcut to draw again")
     check("the draw shortcut in mouse mode draws again, in front", True)
-    bar_click("mouse")
+    made = area_over_notepad()
+    click_bar("mouse")
     wait_draw(lambda s: s["mouse"] and s["ink"], 3, "mouse mode")
-    bar_click("close")
+    click_bar("box")
+    d = wait_draw(lambda s: drawing_in_front(s) and not s["mouse"], 5, "the box button to draw again")
+    check("the box button after the mouse button: the box tool on a clean screen, and no old area",
+          made and d["tool"] == "box" and d["crop"] is None and d["items"]["screen"] == [] and d["lit"] == ["box"],
+          f"area made: {made}, then {d['tool']} {d['crop']} {d['items']}")
+    click_bar("mouse")
+    wait_draw(lambda s: s["mouse"] and s["ink"], 3, "mouse mode")
+    click_bar("close")
     wait_draw(lambda s: not s["open"], 3, "the close button to end draw mode")
     time.sleep(0.3)
     check("the close button ends draw mode from mouse mode too: the drawing and the bar go",
@@ -1341,7 +1462,9 @@ def check_quick_view(real_running: bool) -> list[str]:
     else:
         count = len(q["shots"])
         set_clipboard_picture(300, 200, private=False)
-        q = wait_command("quick", lambda q: len(q["shots"]) == count + 1, 3, "the copied picture in Quick view")
+        wait_command("quick", lambda q: len(q["shots"]) == count + 1, 3, "the copied picture in Quick view")
+        command("show")                            # (a hidden window fills its rows when it is shown again)
+        q = wait_command("quick", lambda q: len(q["rows"]) == count + 1, 3, "the copied picture's row")
         check("a picture copied anywhere (like Win+Shift+S) lands in Quick view, as the picture type says",
               q["shots"][0][2] == "clipboard" and q["shots"][0][3:5] == [300, 200]
               and q["shots"][0][0].endswith(".jpg") and q["rows"][0][0].startswith("Copied picture"),
@@ -1674,19 +1797,18 @@ def main() -> int:
               and state["note_size"] == 11, f"{state['note_zoom']} {state['note_size']} {state['zoom_label']!r}")
         must_be_front(window, "ET-Notes")
         ctrl_wheel(1)
-        state = command("state")
+        state = state_when(lambda s: s["note_zoom"] == 110)
         check("Ctrl + the mouse wheel up makes the note's text bigger, and says how big",
               state["note_zoom"] == 110 and state["note_size"] == 12.1 and state["zoom_label"] == "‎110%",
               f"{state['note_zoom']} {state['note_size']} {state['zoom_label']!r}")
         must_be_front(window, "ET-Notes")
         ctrl_wheel(-3)
-        state = command("state")
+        state = state_when(lambda s: s["note_zoom"] == 80)
         check("Ctrl + the mouse wheel down makes it smaller", state["note_zoom"] == 80 and state["note_size"] == 8.8
               and state["zoom_label"] == "‎80%", f"{state['note_zoom']} {state['note_size']}")
         must_be_front(window, "ET-Notes")
         winkeys.combo(ord("0"), winkeys.VK_CONTROL)
-        time.sleep(0.3)
-        state = command("state")
+        state = state_when(lambda s: s["note_zoom"] == 100)
         check("Ctrl+0 brings it back to 100 %, and the label goes",
               state["note_zoom"] == 100 and state["note_size"] == 11 and state["zoom_label"] == "",
               f"{state['note_zoom']} {state['zoom_label']!r}")
@@ -1694,8 +1816,8 @@ def main() -> int:
         winkeys.combo(VK_OEM_PLUS, winkeys.VK_CONTROL)
         winkeys.combo(VK_OEM_PLUS, winkeys.VK_CONTROL)
         winkeys.combo(VK_OEM_MINUS, winkeys.VK_CONTROL)
-        time.sleep(0.3)
-        state = command("state")
+        time.sleep(0.3)                            # (110 % comes twice on the way: up, up, down)
+        state = state_when(lambda s: s["note_zoom"] == 110)
         check("Ctrl + plus and Ctrl + minus work too", state["note_zoom"] == 110, str(state["note_zoom"]))
         check("... and the note's text is as it was", "Shopping list: milk, bread" in state["notes"])
         command(f"grab {OUT / 'note-zoom.png'}")

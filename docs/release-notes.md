@@ -1,13 +1,14 @@
-What's new in 1.8.0:
-- Text boxes in draw mode: click the new T button (or press T), click anywhere on the screen, and type. Uyghur and Arabic too
-- The mouse wheel now clearly changes the pen's size: every turn counts, and the new size shows next to the mouse
-- The wheel also works over the bar, on the line you are drawing and on the text you are typing
-- Copies that a password manager marks as private now always stay out of the Clipboard list (rarely, one could slip in)
-- Tasks carried over from earlier days get a colour by how long they have waited: blue, yellow, orange, red
-- On Windows, new versions install by themselves when ET-Notes starts
-- The first start speaks your computer's language, if it is Uyghur, Arabic, Turkish, Dutch or English
+What's new in 1.9.0:
+- Draw mode's mouse button now clears the screen: everything you drew or wrote goes away. Undo brings it back
+- An old area never comes back by itself any more: the box button starts on a clean screen
+- The area (crop) button is a switch now: press it again, and it is off and the area is gone
+- Turn the mouse wheel over a colour of the bar to make that colour lighter or darker
+- With the laser pointer, the mouse wheel changes its colour
+- Hold the box button down: below it comes a box with round corners, to choose
+- While you type a text, a small sign shows your keyboard's language. Click it, or press Ctrl+Space, to change it (Windows)
+- The move tool has a new icon: a tapping finger
 
-**Text boxes:** press **Ctrl+Alt+D** (on a Mac **⌘⌥D**), then **T**. Click where you want to write, and type. The mouse wheel makes the text bigger or smaller, and a colour of the bar colours it. **Esc**, or a click beside it, finishes it. Click a text to change it, drag it to move it.
+**Draw mode** opens with **Ctrl+Alt+D** (on a Mac **⌘⌥D**). The mouse button is the first one after the colours. To keep your drawing while you use your other windows, click the house button instead: it opens ET-Notes and leaves the drawing on the screen.
 
 **Downloads** (no Python needed):
 

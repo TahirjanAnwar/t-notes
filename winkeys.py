@@ -1,4 +1,4 @@
-"""Windows helpers for ET-Notes: the system-wide shortcuts and bringing a window to the front.
+"""Windows helpers for ET-Notes: the system-wide shortcuts, bringing a window to the front, and the typing language.
 The same code as in Terjiman, with room for a second shortcut (draw mode). Everything talks to user32 through
 ctypes, so no extra packages are needed.
 """
@@ -73,6 +73,12 @@ user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
 user32.VkKeyScanW.restype = ctypes.c_short
 user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
 kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+user32.GetKeyboardLayout.restype = ctypes.c_void_p
+user32.GetKeyboardLayoutList.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+user32.ActivateKeyboardLayout.argtypes = [ctypes.c_void_p, wintypes.UINT]
+user32.ActivateKeyboardLayout.restype = ctypes.c_void_p
+kernel32.GetLocaleInfoW.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.LPWSTR, ctypes.c_int]
 
 
 # ---------------------------------------------------------------- windows and focus
@@ -125,6 +131,33 @@ def focus_window(hwnd: int, timeout: float = 0.6) -> bool:
             return True
         time.sleep(0.01)
     return foreground() == hwnd
+
+
+# ---------------------------------------------------------------- the typing language
+
+def keyboards() -> list[int]:
+    """The keyboards set up in Windows (English, Uyghur ...), in its order."""
+    found = (ctypes.c_void_p * 64)()
+    return [found[i] or 0 for i in range(user32.GetKeyboardLayoutList(64, found))]
+
+
+def typing_language() -> str:
+    """The language the keys type in ET-Notes now, by its own name ("English", "Türkçe"); "" when Windows has one
+    keyboard only: then there is nothing to change."""
+    if len(keyboards()) < 2:
+        return ""
+    name = ctypes.create_unicode_buffer(85)
+    language = (user32.GetKeyboardLayout(0) or 0) & 0xFFFF
+    kernel32.GetLocaleInfoW(language, 0x0004, name, 85)          # LOCALE_SNATIVELANGUAGENAME
+    return name.value
+
+
+def next_typing_language() -> None:
+    """The next keyboard, as Windows' own keys (Alt+Shift, Win+Space) do. ET-Notes' window has the keys then, so Windows
+    takes it over for the taskbar and the other programs too."""
+    every, now = keyboards(), user32.GetKeyboardLayout(0) or 0
+    if len(every) > 1:
+        user32.ActivateKeyboardLayout(every[(every.index(now) + 1) % len(every)] if now in every else every[0], 0)
 
 
 # ---------------------------------------------------------------- keystrokes (the tests press the shortcut)

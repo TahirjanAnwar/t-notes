@@ -5,9 +5,13 @@ that screen, so a line never clicks anything underneath, and the drawing shows i
 and in recordings like any other window.
   - pens in six colours, a highlighter, a laser pointer whose line fades away, arrows, boxes, circles, an eraser
     (also: drag with the right mouse button); the mouse wheel, also over the bar, makes them thicker or thinner, and
-    the new size shows next to the mouse
+    the new size shows next to the mouse. Over a colour the wheel makes that lighter or darker; with the laser (or over
+    its button) it goes round the colour circle
+  - the box button, held down or right-clicked, offers its other shape: square or round corners
   - text boxes (T): click anywhere and type, or drag a box for lines of that width. The wheel changes the text's size,
-    a colour its colour; a click on a text changes it again, dragging moves it. Esc or a click beside it finishes it
+    a colour its colour; a click on a text changes it again, dragging moves it. Esc or a click beside it finishes it.
+    A small sign at the text shows the language the keys type now (draw mode covers the taskbar, which shows it
+    otherwise); a click on it or Ctrl+Space changes it, as Windows' own keys do
   - W and K switch to a white or black board and back; each keeps its own drawing until draw mode ends
   - Ctrl+V pastes a picture (a screenshot made with Win+Shift+S, a copied picture, copied picture files), and picture
     files can be dragged in. The move tool moves pictures and texts, a corner resizes them, Delete removes the chosen
@@ -15,11 +19,13 @@ and in recordings like any other window.
   - Ctrl+C copies the page as one picture, Ctrl+S saves it: as a PNG, a JPG, or whichever of the two is smaller
     (right-click a save button to choose; pictures.py). Both also land in ET-Notes' Quick view. Ctrl+Z undoes; Esc
     ends draw mode
-  - the area tool (S) picks one part of the page, to move and resize; then Copy and Save take only that part
-  - the mouse button gives the normal mouse back, to click and type in other windows: the drawing stays over the
-    real screen (a see-through window that lets every click through) and the bar stays. A pen, a colour or the draw
-    shortcut draw again, on a new picture of the screen as it is then. The house button does the same and opens
-    ET-Notes.
+  - the area tool (S) picks one part of the page, to move and resize; then Copy and Save take only that part. Its button
+    or key again turns it off, and the area goes
+  - the mouse button clears everything (the boards too, and the area) and gives the normal mouse back, to click and type
+    in other windows; the bar stays, and undo brings a page's drawing back. A drawing in mouse mode shows over the real
+    screen, in a see-through window that lets every click through. A pen, a colour or the draw shortcut draw again, on a
+    new picture of the screen as it is then. The house button opens ET-Notes and gives the mouse back too, but it keeps
+    the drawing.
   - the record button makes a video of the screen (or of the area), the GIF button a GIF of up to 5 seconds, after
     3, 2, 1. On the screen page the mouse is given back first, so what moves on the screen is recorded, with the
     drawing over it; a pen draws on a new picture of the screen meanwhile, and the recording goes on. The bar is
@@ -27,11 +33,12 @@ and in recordings like any other window.
 The bar is a little window of its own, so it can still be clicked while the drawing lets the clicks through. It
 isn't see-through (its round corners are a mask): Windows can keep only such windows out of recordings.
 It knows nothing else about ET-Notes: the app (the host) gives it its texts, fonts, settings and the folder for
-saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log(); copying
-and saving a picture go through host.copy_picture() and host.save_picture() (which add it to Quick view); for
-the mouse button host.screen_picture() (the screen as it is now), host.focus(), host.open_tnotes() and
-host.shortcut_text(); for recording host.recorder() (ET-Notes' one record.Recorder, which outlives draw mode and
-tells ET-Notes when a file is saved) and host.videos_folder().
+saved pictures, through host.t(), host.text_font(), host.settings, host.pictures_folder() and host.log(); the typing
+language through host.typing_language() and host.next_typing_language(); copying and saving a picture go through
+host.copy_picture() and host.save_picture() (which add it to Quick view); for the mouse button host.screen_picture()
+(the screen as it is now), host.focus(), host.open_tnotes() and host.shortcut_text(); for recording host.recorder()
+(ET-Notes' one record.Recorder, which outlives draw mode and tells ET-Notes when a file is saved) and
+host.videos_folder().
 """
 from __future__ import annotations
 
@@ -60,25 +67,33 @@ COLOURS = {"red": "#ff3b30", "yellow": "#ffcc00", "green": "#34c759", "blue": "#
            "black": "#16171c"}                                    # keys 1 to 6
 TOOLS = {"pen": "P", "marker": "H", "laser": "L", "arrow": "A", "box": "R", "circle": "C", "text": "T",
          "eraser": "E", "move": "M", "crop": "S"}                 # the key of each tool; crop is the area tool
-SHAPES = ("arrow", "box", "circle")
+SHAPES = ("arrow", "box", "rbox", "circle")
+BOXES = ("box", "rbox")           # the box tool's two shapes: square and round corners (hold its button to choose)
 REMEMBERED_TOOLS = ("pen", "marker", "laser", "arrow", "box", "circle")   # the next draw mode starts with these
 BOARDS = {"white": "#ffffff", "black": "#1b1c22"}                 # the black board in ET-Notes' own dark colour
 SIZES = {"line": (4.0, 1.0, 60.0), "marker": (24.0, 8.0, 90.0), "text": (28.0, 10.0, 200.0),
          "eraser": (32.0, 10.0, 160.0)}                           # start, min, max (a text: how high its letters are)
 SIZE_STEPS = {"text": 1.1}        # how much one turn of the mouse wheel changes a size (the others: 1.2), at least by 1
 SIZE_TIP_MS = 1100                # how long the size shows next to the mouse after the wheel's last turn
+SHADES = {"white": (-9, 0), "black": (0, 9)}      # how much darker and lighter the wheel makes these two, in tenths
+SHADE_RANGE = (-8, 8)             # ... and every other colour: up to 80 % black or white in it
+HOLD_MS = 350                     # how long the box button is held until its other shape shows below it
+MORE_AWAY_MS = 1300               # ... which goes again when the mouse has been away from it for so long
 TEXT_MARGIN = 6                   # around a text, inside its frame
 TEXT_ROOM = 160                   # a text started next to the edge of the screen still gets lines this wide
 MARKER_ALPHA = 0.5
 LASER_FADE = 0.9                  # seconds a laser line stays
+HUE_STEP = 15                     # one turn of the wheel with the laser: so many of the 360 degrees of the colour circle
 UNDO_LIMIT = 200
 HANDLE = 6                        # half the size of the squares on a chosen picture's corners
 GREY, WHITE, BLUE = "#c9cbd3", "#ffffff", "#0099ff"
 GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 GLYPHS = {"pen": "", "marker": "", "arrow": "", "box": "", "circle": "",
-          "eraser": "", "move": "", "undo": "", "clear": "", "paste": "",
+          "eraser": "", "undo": "", "clear": "", "paste": "",
           "copy": "", "save": "", "close": ""}
 GLYPHS["crop"] = ""         # Crop: the area tool
+GLYPHS["move"] = "\ue815"    # a finger that taps: the move tool
+GLYPHS["language"] = "\ue774"  # a globe
 GLYPHS["mouse"] = ""        # Mouse: the normal mouse, for other windows
 GLYPHS["home"] = ""         # Home: open ET-Notes
 CROP_DIM = QColor(0, 0, 0, 115)   # how much darker the page gets around the area
@@ -109,13 +124,45 @@ def on_top_everywhere(window: QWidget, top: bool = False) -> None:
         QTimer.singleShot(0, lambda: record.on_top_everywhere(window, top))
 
 
-def glyph_family() -> str:
+@functools.lru_cache(maxsize=None)
+def glyph_family(glyph: str = "") -> str:
+    """The Windows icon font (that has this icon, too). "": there is none, as on a Mac."""
     families = set(QFontDatabase.families())
-    return next((f for f in GLYPH_FAMILIES if f in families), "")
+    return next((f for f in GLYPH_FAMILIES if f in families
+                 and (not glyph or QFontMetricsF(QFont(f)).inFontUcs4(ord(glyph)))), "")
 
 
-def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
-    """One toolbar icon: a glyph of the Windows icon font, a colour, the laser dot or a board, on a 20 x 20 grid."""
+def shaded(name: str, level: float) -> QColor:
+    """A colour of the bar, lighter or darker: level 3 has 30 % white in it, -3 as much black, 0 is the colour itself."""
+    colour, goal, part = QColor(COLOURS[name]), 255 if level > 0 else 0, min(1.0, abs(level) / 10)
+    return QColor(*(round(c + (goal - c) * part) for c in (colour.red(), colour.green(), colour.blue())))
+
+
+def laser_colour(hue: float, light: float = 0.58, alpha: float = 1.0) -> QColor:
+    """The laser's colour: a place on the colour circle (0 red, 60 yellow, 120 green, 240 blue ... 360 red again), as
+    bright as can be; its middle is nearly white (light 0.94)."""
+    return QColor.fromHslF((hue % 360) / 360, 1.0, light, alpha)
+
+
+def lightness(colour: QColor) -> float:
+    """How light a colour looks: 0 is black, 255 is white."""
+    return colour.red() * 0.299 + colour.green() * 0.587 + colour.blue() * 0.114
+
+
+def laser_glow(centre: QPointF, radius: float, hue: float) -> QRadialGradient:
+    """The laser's dot: a nearly white middle in a glow of its colour that fades out."""
+    glow = QRadialGradient(centre, radius)
+    glow.setColorAt(0.0, laser_colour(hue, 0.965))
+    glow.setColorAt(0.29, laser_colour(hue, 0.6))
+    glow.setColorAt(0.63, laser_colour(hue, 0.58, 0.45))
+    glow.setColorAt(1.0, laser_colour(hue, 0.58, 0.0))
+    return glow
+
+
+def icon_pixmap(name: str, px: int, colour: str, ring: bool = False, fill: QColor | None = None,
+                hue: float = 0.0) -> QPixmap:
+    """One toolbar icon: a glyph of the Windows icon font, a colour (fill: its shade now), the laser's dot (hue: its
+    colour now) or a board, on a 20 x 20 grid."""
     pixmap = QPixmap(px, px)
     pixmap.fill(Qt.GlobalColor.transparent)
     p = QPainter(pixmap)
@@ -128,17 +175,12 @@ def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(QRectF(1.2 * s, 1.2 * s, 17.6 * s, 17.6 * s))
         p.setPen(QPen(QColor("#6d707b"), max(1.0, 0.8 * s)))        # the black one shows on the dark bar too
-        p.setBrush(QColor(COLOURS[name]))
+        p.setBrush(fill if fill is not None else QColor(COLOURS[name]))
         inset = 4.0 if ring else 3.0
         p.drawEllipse(QRectF(inset * s, inset * s, (20 - 2 * inset) * s, (20 - 2 * inset) * s))
     elif name == "laser":
-        glow = QRadialGradient(QPointF(10 * s, 10 * s), 9 * s)
-        glow.setColorAt(0.0, QColor(255, 235, 235))
-        glow.setColorAt(0.3, QColor(255, 55, 55))
-        glow.setColorAt(0.65, QColor(255, 40, 40, 110))
-        glow.setColorAt(1.0, QColor(255, 40, 40, 0))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(glow)
+        p.setBrush(laser_glow(QPointF(10 * s, 10 * s), 9 * s, hue))
         p.drawEllipse(QRectF(1 * s, 1 * s, 18 * s, 18 * s))
     elif name == "record":                       # a red dot in a ring
         p.setPen(QPen(QColor(colour), 1.5 * s))
@@ -168,12 +210,19 @@ def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
         p.setPen(QPen(QColor(colour), 1.7 * s, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.drawLine(QPointF(6.4 * s, 6.7 * s), QPointF(13.6 * s, 6.7 * s))
         p.drawLine(QPointF(10 * s, 6.7 * s), QPointF(10 * s, 13.6 * s))
+    elif name == "rbox":                         # the box with round corners: as big as the square's icon
+        edge = 0.63 if glyph_family() else 4.3
+        side = 20 - 2 * edge
+        p.setPen(QPen(QColor(colour), 1.25 * s))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(edge * s, edge * s, side * s, side * s), 0.32 * side * s, 0.32 * side * s)
     elif name.startswith("board-"):
         p.setPen(QPen(QColor("#8a8d99"), max(1.0, 0.9 * s)))
         p.setBrush(QColor("#000000" if name == "board-black" else "#ffffff"))
         p.drawRoundedRect(QRectF(3 * s, 3.5 * s, 14 * s, 13 * s), 2 * s, 2 * s)
     else:
-        font = QFont(glyph_family())
+        family = glyph_family(GLYPHS[name])
+        font = QFont(family)
         font.setPixelSize(px if name != "arrow" else round(px * 0.9))
         p.setFont(font)
         p.setPen(QColor(colour))
@@ -181,7 +230,7 @@ def icon_pixmap(name: str, px: int, colour: str, ring: bool = False) -> QPixmap:
             p.translate(px / 2, px / 2)
             p.rotate(-45)
             p.translate(-px / 2, -px / 2)
-        if glyph_family():
+        if family:
             p.drawText(QRectF(0, 0, px, px), Qt.AlignmentFlag.AlignCenter, GLYPHS[name])
         else:                                     # no Windows icon font (a Mac): the same icons, as drawings
             inset = px * (0.1 if name == "arrow" else 0.04)
@@ -203,16 +252,18 @@ def dimmed(pixmap: QPixmap) -> QPixmap:
     return faint
 
 
-def tool_icon(name: str) -> QIcon:
-    """Grey, white under the mouse and when chosen, faint when it can't be clicked; a colour gets a ring when chosen.
-    Sizes for 100 to 200 %."""
+def tool_icon(name: str, fill: QColor | None = None, hue: float = 0.0) -> QIcon:
+    """Grey, white under the mouse and when chosen, faint when it can't be clicked; a colour (fill: its shade now) gets a
+    ring when chosen, the laser has its own colour (hue). Sizes for 100 to 200 %."""
     icon = QIcon()
     for px in (20, 25, 30, 40):
-        icon.addPixmap(icon_pixmap(name, px, GREY), QIcon.Mode.Normal, QIcon.State.Off)
-        icon.addPixmap(dimmed(icon_pixmap(name, px, GREY)), QIcon.Mode.Disabled, QIcon.State.Off)
-        icon.addPixmap(icon_pixmap(name, px, WHITE), QIcon.Mode.Active, QIcon.State.Off)
+        plain = icon_pixmap(name, px, GREY, fill=fill, hue=hue)
+        icon.addPixmap(plain, QIcon.Mode.Normal, QIcon.State.Off)
+        icon.addPixmap(dimmed(plain), QIcon.Mode.Disabled, QIcon.State.Off)
+        icon.addPixmap(icon_pixmap(name, px, WHITE, fill=fill, hue=hue), QIcon.Mode.Active, QIcon.State.Off)
+        chosen = icon_pixmap(name, px, WHITE, ring=True, fill=fill, hue=hue)
         for mode in (QIcon.Mode.Normal, QIcon.Mode.Active):
-            icon.addPixmap(icon_pixmap(name, px, WHITE, ring=True), mode, QIcon.State.On)
+            icon.addPixmap(chosen, mode, QIcon.State.On)
     return icon
 
 
@@ -259,17 +310,12 @@ def ring_cursor(diameter: float, ratio: float) -> QCursor:
     return QCursor(pixmap)
 
 
-def laser_cursor(ratio: float) -> QCursor:
+def laser_cursor(ratio: float, hue: float) -> QCursor:
     pixmap, centre = cursor_pixmap(20, ratio)
     p = QPainter(pixmap)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    glow = QRadialGradient(QPointF(centre, centre), 12)
-    glow.setColorAt(0.0, QColor(255, 240, 240))
-    glow.setColorAt(0.28, QColor(255, 50, 50))
-    glow.setColorAt(0.6, QColor(255, 40, 40, 120))
-    glow.setColorAt(1.0, QColor(255, 40, 40, 0))
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(glow)
+    p.setBrush(laser_glow(QPointF(centre, centre), 12, hue))
     p.drawEllipse(QPointF(centre, centre), 12, 12)
     p.end()
     return QCursor(pixmap)
@@ -297,6 +343,12 @@ def stroke_shape(kind: str, points: list[QPointF], width: float) -> tuple[QPaint
     path = QPainterPath()
     if kind == "box":
         path.addRect(QRectF(start, end).normalized())
+        return path, None
+    if kind == "rbox":
+        rect = QRectF(start, end).normalized()
+        side = min(rect.width(), rect.height())
+        radius = min(side / 2, max(10.0, min(40.0, side * 0.2)) + width / 2)      # a thick line's corners stay round
+        path.addRoundedRect(rect, radius, radius)
         return path, None
     if kind == "circle":
         path.addEllipse(QRectF(start, end).normalized())
@@ -343,7 +395,7 @@ def paint_line(p: QPainter, kind: str, colour: QColor, width: float, path: QPain
 
 
 class Stroke:
-    """A finished line or shape: kind is pen, marker, arrow, box or circle."""
+    """A finished line or shape: kind is pen, marker, arrow, box, rbox (round corners) or circle."""
     __slots__ = ("kind", "colour", "width", "points", "path", "head", "bounds", "_outline", "_outline_for")
 
     def __init__(self, kind: str, colour: QColor, width: float, points: list[QPointF]):
@@ -439,8 +491,8 @@ class TextBox:
     whose box was dragged keeps that width (wrap). font_for(text, size) gives the font, rtl is the direction until
     there are letters. A thin edge around the letters keeps them readable on any picture (page: what it is written on).
     It is laid out the same way while it is typed and afterwards, so nothing moves at the end."""
-    __slots__ = ("text", "colour", "size", "start", "wrap", "room", "rtl", "area", "font_for", "page", "rect", "doc",
-                 "edge")
+    __slots__ = ("text", "colour", "ink", "size", "start", "wrap", "room", "rtl", "area", "font_for", "page", "rect",
+                 "doc", "edge")
     kind = "text"
 
     def __init__(self, font_for, page: "Page", area: QRectF, start: QPointF, colour: QColor, size: float,
@@ -448,6 +500,7 @@ class TextBox:
         self.font_for, self.page, self.area = font_for, page, QRectF(area)
         self.start, self.rtl = QPointF(start), rtl
         self.colour, self.size, self.text, self.wrap = QColor(colour), size, text, wrap
+        self.ink: tuple[str, float] | None = None  # the bar's colour and shade it was written in
         self.room: float | None = None             # how wide lines may get once it was moved (None: to the edge)
         self.layout()
 
@@ -517,10 +570,10 @@ class TextBox:
         p.restore()
 
     def state(self) -> tuple:
-        return self.text, QColor(self.colour), self.size, QPointF(self.start), self.wrap, self.room
+        return self.text, QColor(self.colour), self.size, QPointF(self.start), self.wrap, self.room, self.ink
 
     def restore(self, state: tuple) -> None:
-        text, colour, size, start, self.wrap, self.room = state
+        text, colour, size, start, self.wrap, self.room, self.ink = state
         self.text, self.colour, self.size, self.start = text, QColor(colour), size, QPointF(start)
         self.layout()
 
@@ -555,8 +608,7 @@ def edge_colour(colour: QColor, background) -> QColor:
     own colour, so it only shows where the text is over a pasted picture."""
     if isinstance(background, QColor):
         return QColor(background)
-    light = colour.red() * 0.299 + colour.green() * 0.587 + colour.blue() * 0.114
-    return QColor("#16171c" if light > 170 else WHITE)
+    return QColor("#16171c" if lightness(colour) > 170 else WHITE)
 
 
 def text_document(font: QFont, doc: QTextDocument | None = None) -> QTextDocument:
@@ -646,22 +698,188 @@ def short_path(path: Path) -> str:
 
 # ---------------------------------------------------------------- the tool bar
 
-class Toolbar(QFrame):
-    """The bar at the top: ET-Notes, colours, the mouse and the tools, undo and clear, the boards, pictures,
-    recording, close. It is a little window of its own, over the drawing: it stays (and can be clicked) when the
-    mouse button lets the drawing window go. It never takes the keys from the window that has them. Its edges move
-    it. While recording it is kept out of the recording."""
+class BarWindow(QFrame):
+    """A little dark window of its own over the drawing, with round corners: the bar, and what opens under it. It can be
+    clicked in mouse mode too, and it never takes the keys from the window that has them."""
 
-    def __init__(self, canvas: "DrawWindow"):
-        super().__init__(canvas, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+    def __init__(self, parent: QWidget, title: str):
+        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus)
-        self.canvas = canvas
-        self.moved = False
-        self._grab: QPointF | None = None
-        self.setWindowTitle("ET-Notes - draw bar")
+        self.setWindowTitle(title)
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)         # also in mouse mode, when it isn't active
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        on_top_everywhere(self, top=True)
+
+    def paintEvent(self, event):
+        """The dark window and its edge; the mask cuts its corners round."""
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#1b1c22"))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor("#3a3b45"), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), BAR_RADIUS - 0.5, BAR_RADIUS - 0.5)
+        p.end()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), BAR_RADIUS, BAR_RADIUS)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+
+class HoldButton(QToolButton):
+    """The box tool's button. A click picks the tool; held down (or right-clicked) it shows the tool's other shape below
+    it (MoreShapes): slide onto that and let go, or let go first and click it. A small triangle in its corner says that
+    there is more."""
+
+    def __init__(self, bar: "Toolbar"):
+        super().__init__(bar)
+        self.bar = bar
+        self.holding = False                       # held for long enough: letting go isn't a click any more
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(HOLD_MS)
+        self._timer.timeout.connect(self._held)
+
+    def _held(self) -> None:
+        self.holding = True
+        self.setDown(False)
+        self.bar.more.open()
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._timer.start()
+        elif event.button() == Qt.MouseButton.RightButton:
+            self.bar.more.open()
+
+    def mouseMoveEvent(self, event):
+        if self.holding:
+            self.bar.more.point_at(event.globalPosition().toPoint())
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._timer.stop()
+        held, self.holding = self.holding, False
+        super().mouseReleaseEvent(event)           # (after holding, the button isn't down any more: no click)
+        event.accept()
+        if held:
+            self.bar.more.let_go(event.globalPosition().toPoint())
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
+        self.holding = False
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.bar.more.away(False)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.bar.more.away(True)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(WHITE if self.isChecked() or self.underMouse() else "#8a8d99"))
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        side, x, y = -5.0 if rtl else 5.0, 3.0 if rtl else self.width() - 3.0, self.height() - 3.0
+        p.drawPolygon(QPolygonF([QPointF(x, y), QPointF(x - side, y), QPointF(x, y - abs(side))]))
+        p.end()
+
+
+class MoreShapes(BarWindow):
+    """The box tool's other shape, under its button. It goes when it was chosen, with a click or a tool's key anywhere
+    else in draw mode, and when the mouse has been away from it for a moment (draw mode doesn't see a click in another
+    program's window). While something is recorded it is kept out of the recording, as the bar is."""
+
+    def __init__(self, bar: "Toolbar"):
+        super().__init__(bar, "ET-Notes - shapes")
+        self.bar = bar
+        self.shape = BOXES[1]
+        self.setObjectName("moreShapes")
+        self.setStyleSheet("QFrame#moreShapes { background: transparent; border: none; }")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(5, 5, 5, 5)
+        self.button = bar._button(self.shape, row=row)
+        self.button.clicked.connect(lambda: self.choose())
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(MORE_AWAY_MS)
+        self._timer.timeout.connect(self.hide)
+
+    def open(self) -> None:
+        canvas, button = self.bar.canvas, self.bar.tools["box"]
+        if not button.isVisible() or canvas.current is not None:
+            return
+        QToolTip.hideText()
+        self.shape = next(shape for shape in BOXES if shape != canvas.box)
+        self.button.setIcon(tool_icon(self.shape))
+        self.button.setDown(False)
+        recording = canvas.recording()             # no tip then: it would be in the recording
+        self.button.setToolTip("" if recording else canvas.host.t(f"draw_{self.shape}"))
+        self.adjustSize()
+        area, bar = canvas.geometry(), self.bar.geometry()
+        x = button.mapToGlobal(QPoint(0, 0)).x() + (button.width() - self.width()) // 2
+        y = bar.bottom() + 5
+        if y + self.height() > area.bottom() + 1:  # the bar was moved to the bottom of the screen
+            y = bar.top() - 4 - self.height()
+        self.move(max(area.left(), min(x, area.right() + 1 - self.width())), y)
+        if self.bar.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):     # the tests and the README pictures
+            self.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        self.winId()                               # (Windows must know the window before it can keep it out)
+        record.keep_out_of_recordings(self, bool(recording))
+        self._timer.stop()
+        self.show()
+        self.raise_()
+
+    def point_at(self, mouse: QPoint) -> None:
+        """The mouse moves while the box button is still held down."""
+        self.button.setDown(self.isVisible() and self.geometry().contains(mouse))
+
+    def let_go(self, mouse: QPoint) -> None:
+        """The held button was let go: on the shape chooses it, on the box button it waits for a click, else it goes."""
+        button = self.bar.tools["box"]
+        if self.isVisible() and self.geometry().contains(mouse):
+            self.choose()
+        elif not button.rect().contains(button.mapFromGlobal(mouse)):
+            self.hide()
+
+    def choose(self) -> None:
+        self.hide()
+        self.bar.canvas.set_box(self.shape)
+
+    def away(self, away: bool) -> None:
+        self._timer.start() if away and self.isVisible() else self._timer.stop()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.away(False)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.away(True)
+
+
+class Toolbar(BarWindow):
+    """The bar at the top: ET-Notes, colours, the mouse and the tools, undo and clear, the boards, pictures,
+    recording, close. It is a little window of its own, over the drawing: it stays (and can be clicked) when the
+    mouse button lets the drawing window go. Its edges move it. While recording it is kept out of the recording."""
+
+    def __init__(self, canvas: "DrawWindow"):
+        super().__init__(canvas, "ET-Notes - draw bar")
+        self.canvas = canvas
+        self.moved = False
+        self._grab: QPointF | None = None
         self.setObjectName("drawBar")
         self.setStyleSheet("QFrame#drawBar { background: transparent; border: none; }"     # painted in paintEvent
                            "QFrame#drawLine { background: #3a3b45; border: none; }"
@@ -689,17 +907,20 @@ class Toolbar(QFrame):
             button.clicked.connect(lambda checked=False, n=name: canvas.set_colour(n))
             group.addButton(button)
             self.colours[name] = button
+            if canvas.shades[name]:
+                self.show_colour(name)
         self._line(row)
-        group = QButtonGroup(self)
+        # The mouse and the tools; sync() says which are lit (the area tool is, as long as there is an area)
         self.mouse = self._button("mouse", checkable=True, row=row)    # chosen instead of a tool in mouse mode
-        self.mouse.clicked.connect(lambda: canvas.use_mouse())
-        group.addButton(self.mouse)
+        self.mouse.clicked.connect(lambda: (canvas.use_mouse(), self.sync()))
         self.tools: dict[str, QToolButton] = {}
         for name in TOOLS:
-            button = self._button(name, checkable=True, row=row)
-            button.clicked.connect(lambda checked=False, n=name: canvas.set_tool(n))
-            group.addButton(button)
+            button = self._button(name, checkable=True, row=row, kind=HoldButton if name == "box" else QToolButton)
+            button.clicked.connect(lambda checked=False, n=name: (canvas.press_tool(n), self.sync()))
             self.tools[name] = button
+        self.tools["box"].setIcon(tool_icon(canvas.box))
+        self.show_laser()
+        self.more = MoreShapes(self)
         self._line(row)
         self.undo = self._button("undo", row=row)
         self.undo.clicked.connect(canvas.undo)
@@ -734,12 +955,13 @@ class Toolbar(QFrame):
         self.close_button = self._button("close", row=row)
         self.close_button.clicked.connect(canvas.finish)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        on_top_everywhere(self, top=True)
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.more.hide()
 
-    def _button(self, name: str, checkable: bool = False, row: QHBoxLayout | None = None) -> QToolButton:
-        button = QToolButton(self)
+    def _button(self, name: str, checkable: bool = False, row: QHBoxLayout | None = None,
+                kind=QToolButton) -> QToolButton:
+        button = kind(self)
         button.setIcon(tool_icon(name))
         button.setIconSize(QSize(20, 20) if self.side == 34 else QSize(17, 17))
         button.setFixedSize(self.side, self.side)
@@ -777,10 +999,13 @@ class Toolbar(QFrame):
     def retranslate(self) -> None:
         t = self.canvas.host.t
         for number, (name, button) in enumerate(self.colours.items(), 1):
-            button.setToolTip(f"{t('draw_' + name)}  ({number})")
+            button.setToolTip(f"{t('draw_' + name)}  ({number})\n{t('draw_shade')}")
         for name, button in self.tools.items():
-            wheel = "" if name in ("laser", "move", "crop") else f"\n{t('draw_wheel')}"
-            button.setToolTip(f"{t('draw_' + name)}  ({TOOLS[name]}){wheel}")
+            more = [] if name in ("move", "crop") else [t("draw_hue" if name == "laser" else "draw_wheel")]
+            if name in ("box", "crop"):            # hold it for the other shape; press it again to turn it off
+                more.append(t("draw_box_more" if name == "box" else "draw_crop_off"))
+            title = t("draw_" + (self.canvas.box if name == "box" else name))
+            button.setToolTip("\n".join([f"{title}  ({TOOLS[name]})", *more]))
         tips = [(self.undo, "draw_undo", "Ctrl+Z"), (self.clear, "draw_clear", "Delete"),
                 (self.boards["white"], "draw_white_board", "W"), (self.boards["black"], "draw_black_board", "K"),
                 (self.paste, "draw_paste", "Ctrl+V"), (self.copy, "draw_copy", "Ctrl+C"),
@@ -833,30 +1058,31 @@ class Toolbar(QFrame):
             self.place()
 
     def sync(self) -> None:
-        """Shows what is chosen: the colour, the tool (or the mouse) and the board."""
+        """Shows what is chosen: the colour, the tool (or the mouse) and the board. The area tool is lit as long as there
+        is an area, also while something is drawn in it."""
         c = self.canvas
+        self.more.hide()
         self.colours[c.colour].setChecked(True)
-        (self.mouse if c.mouse_mode else self.tools[c.tool]).setChecked(True)
+        self.mouse.setChecked(c.mouse_mode)
+        for name, button in self.tools.items():
+            button.setChecked((name == c.tool and not c.mouse_mode) or (name == "crop" and c.crop is not None))
         for name, button in self.boards.items():
             button.setChecked(c.page.name == name)
         self.undo.setEnabled(bool(c.page.undo))
         self.clear.setEnabled(bool(c.page.items))
 
-    def paintEvent(self, event):
-        """The dark bar and its edge; the mask cuts its corners round."""
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#1b1c22"))
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor("#3a3b45"), 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), BAR_RADIUS - 0.5, BAR_RADIUS - 0.5)
-        p.end()
+    def show_colour(self, name: str) -> None:
+        """A colour's dot, as light or dark as it is now."""
+        self.colours[name].setIcon(tool_icon(name, self.canvas.shade(name)))
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), BAR_RADIUS, BAR_RADIUS)
-        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+    def show_laser(self) -> None:
+        """The laser's button has the laser's colour."""
+        self.tools["laser"].setIcon(tool_icon("laser", hue=self.canvas.laser_hue))
+
+    def show_box(self) -> None:
+        """The box tool's button shows the shape that it draws."""
+        self.tools["box"].setIcon(tool_icon(self.canvas.box))
+        self.retranslate()
 
     def place(self) -> None:
         """At the top in the middle of the drawing's screen, or where it was moved to (but never off that screen).
@@ -872,6 +1098,7 @@ class Toolbar(QFrame):
         self.move(area.x() + x, area.y() + y)
 
     def mousePressEvent(self, event):
+        self.more.hide()
         if event.button() == Qt.MouseButton.LeftButton:
             self._grab = event.position()
 
@@ -884,9 +1111,26 @@ class Toolbar(QFrame):
     def mouseReleaseEvent(self, event):
         self._grab = None
 
+    def colour_at(self, x: float) -> str | None:
+        """The colour whose dot is there; between two dots the chosen one. None: not over the colours."""
+        spans = {name: (button.x(), button.x() + button.width()) for name, button in self.colours.items()}
+        if not min(left for left, _ in spans.values()) <= x < max(right for _, right in spans.values()):
+            return None
+        return next((name for name, (left, right) in spans.items() if left <= x < right), self.canvas.colour)
+
     def wheelEvent(self, event):
-        """The wheel works over the bar too: click a pen and turn it right there."""
-        self.canvas.wheelEvent(event)
+        """The wheel works over the bar too: click a pen and turn it right there. Over a colour it makes that colour
+        lighter or darker, and over the laser it changes the laser's colour."""
+        if event.phase() != Qt.ScrollPhase.ScrollMomentum:      # (a Mac's trackpad rolls on after the fingers left)
+            x, steps, mouse = event.position().x(), event.angleDelta().y() / 120, event.globalPosition().toPoint()
+            name, laser = self.colour_at(x), self.tools["laser"].geometry()
+            if name is not None:
+                self.canvas.change_shade(name, steps, mouse)
+            elif laser.left() <= x <= laser.right():
+                self.canvas.change_hue(steps, mouse)
+            else:
+                self.canvas.turn_wheel(steps, mouse)
+        event.accept()
 
 
 class CropBar(QFrame):
@@ -1057,7 +1301,9 @@ class Countdown(QWidget):
 
 class SizeTip(QWidget):
     """How big the pen is now, next to the mouse while the wheel turns: a dot as big as the line (a ring for the eraser,
-    a letter for text) and the number. Clicks go through it, and it goes away by itself."""
+    a letter for text) and the number. Over a colour of the bar: the colour as it is now, and how much lighter or darker
+    that is; with the laser its colour, and where that is on the colour circle. Clicks go through it, and it goes away
+    by itself."""
     LARGEST = 64                                   # a bigger dot isn't drawn bigger: the mouse shows it, and the number
 
     def __init__(self, canvas: "DrawWindow"):
@@ -1069,7 +1315,7 @@ class SizeTip(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.kind, self.value, self.colour = "line", 0.0, QColor(WHITE)
+        self.kind, self.value, self.dot, self.colour = "line", 0.0, 18.0, QColor(WHITE)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(SIZE_TIP_MS)
@@ -1080,14 +1326,19 @@ class SizeTip(QWidget):
         on_top_everywhere(self, top=True)
 
     def text(self) -> str:
-        return str(round(self.value))
+        if self.kind == "shade":
+            sign = "+" if round(self.value) > 0 else "−" if round(self.value) < 0 else ""
+            return f"{sign}{abs(round(self.value))} %"
+        return f"{round(self.value)}°" if self.kind == "laser" else str(round(self.value))
 
     def show_size(self, kind: str, value: float, colour: QColor, mouse: QPoint, screen: QRect) -> None:
         """Beside the mouse (desktop points), above it, or below it where there is no room; never off the screen."""
         self.kind, self.value, self.colour = kind, value, QColor(colour)
-        dot = max(18, min(self.LARGEST, math.ceil(value)))
-        self.setFixedSize(dot + 58, dot + 16)
-        away = 16 + min(60, math.ceil(value / 2))
+        of_colour = kind in ("shade", "laser")     # not a size: the dot is always as big
+        self.dot = 40.0 if of_colour else min(float(self.LARGEST), value)
+        side = max(18, math.ceil(self.dot))
+        self.setFixedSize(side + (76 if of_colour else 58), side + 16)
+        away = 16 + min(60, math.ceil(0 if of_colour else value / 2))
         x, y = mouse.x() + away, mouse.y() - away - self.height()
         if x + self.width() > screen.right():
             x = mouse.x() - away - self.width()
@@ -1107,7 +1358,7 @@ class SizeTip(QWidget):
         p.setBrush(QColor(27, 28, 34, 240))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
         side = self.height() - 16
-        middle, size = QPointF(8 + side / 2, self.height() / 2), min(float(self.LARGEST), self.value)
+        middle, size = QPointF(8 + side / 2, self.height() / 2), self.dot
         font = ui_font()
         font.setWeight(QFont.Weight.DemiBold)
         if self.kind == "text":
@@ -1115,6 +1366,10 @@ class SizeTip(QWidget):
             p.setFont(font)
             p.setPen(self.colour)
             p.drawText(QRectF(8, 0, side, self.height()), Qt.AlignmentFlag.AlignCenter, "A")
+        elif self.kind == "laser":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(laser_glow(middle, size / 2, self.value))
+            p.drawEllipse(middle, size / 2, size / 2)
         else:
             p.setPen(QPen(QColor(255, 255, 255, 150), 1) if self.kind != "marker" else Qt.PenStyle.NoPen)
             p.setBrush(Qt.BrushStyle.NoBrush if self.kind == "eraser" else self.colour)
@@ -1122,6 +1377,7 @@ class SizeTip(QWidget):
         font.setPixelSize(15)
         p.setFont(font)
         p.setPen(QColor(WHITE))
+        p.setLayoutDirection(Qt.LayoutDirection.LeftToRight)         # "+30 %", also in Uyghur and Arabic
         p.drawText(QRectF(8 + side, 0, self.width() - side - 10, self.height()), Qt.AlignmentFlag.AlignCenter,
                    self.text())
         p.end()
@@ -1212,6 +1468,8 @@ class TextEditor(QTextEdit):
             canvas.finish_text()
         elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.textCursor().insertBlock()        # with Shift too: a finished text has only this kind of new line
+        elif ctrl and event.key() == Qt.Key.Key_Space:
+            canvas.next_language()
         elif letter == "S":
             canvas.save()
         elif letter == "C" and not self.textCursor().hasSelection():
@@ -1233,6 +1491,66 @@ class TextEditor(QTextEdit):
 
     def wheelEvent(self, event):
         self.canvas.wheelEvent(event)
+
+
+class LanguageSign(QToolButton):
+    """At the text being typed: the language the keys type now. Windows shows that on its taskbar, but in draw mode the
+    taskbar is only a picture. Windows' own keys (Alt+Shift, Win+Space) change it, and so do a click on the sign and
+    Ctrl+Space. With one language only there is no sign, and none while recording (it would be in the recording)."""
+
+    def __init__(self, canvas: "DrawWindow"):
+        super().__init__(canvas)
+        self.canvas = canvas
+        self.setObjectName("languageSign")
+        self.setStyleSheet("QToolButton#languageSign { color: #e6e7ec; background: #1b1c22; border: 1px solid #3a3b45;"
+                           " border-radius: 8px; padding: 2px 4px; }"
+                           "QToolButton#languageSign:hover { background: #2c2d36; }")
+        self.setIcon(tool_icon("language"))
+        self.setIconSize(QSize(15, 15))
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)         # a click leaves the keys with the text (with NoFocus
+        self.setFocusProxy(canvas.editor)                      # Qt would give them to the drawing behind the sign)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(canvas.host.t("draw_language", key="Ctrl+Space"))
+        self.clicked.connect(canvas.next_language)
+        QGuiApplication.inputMethod().localeChanged.connect(self.refresh)      # Windows' keys changed it
+        self.hide()
+
+    def refresh(self) -> None:
+        """The language as it is now, above the text's frame at its start (or below it, or beside it: where there is
+        room, and never under the bar)."""
+        canvas = self.canvas
+        box = canvas.writing
+        name = canvas.host.typing_language() if box is not None and not canvas.recording() else ""
+        if not name:
+            self.hide()
+            return
+        if name != self.text():
+            self.setText(name)
+            self.setFont(canvas.host.text_font(name, 9.5))
+            self.setFixedWidth(self.fontMetrics().horizontalAdvance(name) + 34)     # (Qt's own leaves a gap at the end)
+        self.adjustSize()
+        width, height, area = self.width(), self.height(), canvas.rect()
+        frame = box.rect.toAlignedRect()
+        bar = QRect(canvas.bar.pos() - canvas.geometry().topLeft(), canvas.bar.size())
+        x = frame.right() + 1 - width if box.from_right() else frame.left()
+        x = max(4, min(x, area.width() - width - 4))
+        places = [QRect(left, top, width, height) for left, top in (
+            (x, frame.top() - height - 6), (x, frame.bottom() + 7), (x, bar.bottom() + 7),
+            (frame.left() - width - 6, frame.top()), (frame.right() + 7, frame.top()))]
+        inside = QRect(x, frame.bottom() - height - 6, width, height)      # (a text as big as the whole screen)
+        self.move(next((r for r in places if area.contains(r) and not r.intersects(bar) and not r.intersects(frame)),
+                       inside).topLeft())
+        self.show()
+        self.raise_()
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        event.accept()                             # (the right button, too: on the drawing it rubs out)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        event.accept()
 
 
 # ---------------------------------------------------------------- the screen to draw on
@@ -1264,6 +1582,15 @@ class DrawWindow(QWidget):
         for kind, (start, low, high) in SIZES.items():
             value = prefs.get(kind)
             self.sizes[kind] = min(high, max(low, float(value))) if isinstance(value, (int, float)) else start
+        self.shades: dict[str, float] = {}         # how much lighter or darker each colour is, in tenths
+        shades = prefs.get("shades") if isinstance(prefs.get("shades"), dict) else {}
+        for name in COLOURS:
+            low, high = SHADES.get(name, SHADE_RANGE)
+            value = shades.get(name)
+            self.shades[name] = min(high, max(low, float(value))) if isinstance(value, (int, float)) else 0.0
+        self.box = prefs.get("box") if prefs.get("box") in BOXES else BOXES[0]     # the box tool's shape
+        value = prefs.get("laser_hue")
+        self.laser_hue = float(value) % 360 if isinstance(value, (int, float)) else 0.0     # the laser's colour
 
         self.pages = {"screen": Page("screen", QImage())}
         for name, colour in BOARDS.items():
@@ -1294,6 +1621,7 @@ class DrawWindow(QWidget):
         self.type_menu: QMenu | None = None       # the picture type menu, while it is open
         self.crop: QRectF | None = None            # the area: the one part of the page that Copy and Save take
         self.crop_drag: tuple | None = None        # making, moving or resizing it: kind, start, rect, the area before
+        self.before_crop = self.tool               # the tool that is back when the area tool is turned off
         self._crop_moved = False
         self._done = False
         self.mouse_mode = False                    # the normal mouse: this window is away, the ink window shows
@@ -1318,6 +1646,7 @@ class DrawWindow(QWidget):
         self.countdown = Countdown(self)
         self.size_tip = SizeTip(self)
         self.editor = TextEditor(self)
+        self.language = LanguageSign(self)
         self.recorder.changed.connect(self._recording_changed)
         self.toast = QLabel(self)
         self.toast.setObjectName("toast")
@@ -1386,7 +1715,9 @@ class DrawWindow(QWidget):
         prefs = dict(prefs) if isinstance(prefs, dict) else {}
         if self.tool in REMEMBERED_TOOLS:
             prefs["tool"] = self.tool
-        prefs.update(colour=self.colour, **{kind: round(size, 1) for kind, size in self.sizes.items()})
+        prefs.update(colour=self.colour, box=self.box, laser_hue=round(self.laser_hue, 1),
+                     shades={name: round(level, 1) for name, level in self.shades.items() if level},
+                     **{kind: round(size, 1) for kind, size in self.sizes.items()})
         self.host.settings.set("draw", prefs)
         self.size_tip.hide()
         self.ink.hide()
@@ -1396,13 +1727,22 @@ class DrawWindow(QWidget):
         self.deleteLater()
 
     # ---- the mouse button: the normal mouse for other windows, and back to drawing
-    def use_mouse(self, hint: bool = True) -> None:
-        """Gives the normal mouse back, to click and type in other windows. The drawing of the screen stays over the
-        real screen (it lets every click through) and the bar stays. The board's drawing waits for its board."""
+    def use_mouse(self, hint: bool = True, clear: bool = True, keep_area: bool = False) -> None:
+        """Gives the normal mouse back, to click and type in other windows, on a clean screen: everything drawn and
+        written goes, on the boards too (undo on a page brings its own back), and so does the area. Only the bar stays.
+        Without clear (the house button, recording) the drawing of the screen stays over the real screen, and lets every
+        click through. An area that is recorded stays (keep_area: it is about to be)."""
         self.finish_text()
         busy = self.current is not None or self.drag is not None or self.crop_drag is not None or self.erasing
-        if self.mouse_mode or self._done or busy:
+        if self._done or busy:
             self.bar.sync()                        # a click while a line is still being drawn changes nothing
+            return
+        if clear:
+            self.clear_all()
+        if (clear or not self.mouse_mode) and not keep_area and not self.recording():
+            self.crop_off()
+        if self.mouse_mode:
+            self.bar.sync()
             return
         if self.recording() == "recording":
             self.recorder.hold(0.25)               # this window goes, the ink window comes
@@ -1413,7 +1753,7 @@ class DrawWindow(QWidget):
         self.laser_down = False
         self.laser_timer.stop()
         self.toast.hide()
-        self.crop_bar.hide()                       # the area waits too: it is back when drawing is
+        self.crop_bar.hide()
         self.ink.refresh()
         self._show_own(self.ink)                   # the drawing shows over the real screen before this window goes
         self.hide()                                # and Windows gives the keys to the window under it again
@@ -1421,14 +1761,14 @@ class DrawWindow(QWidget):
         self.bar.sync()
         prefs = self.host.settings.get("draw")
         prefs = dict(prefs) if isinstance(prefs, dict) else {}
-        if hint and not prefs.get("mouse_hint"):  # the first time: how to draw again
-            prefs["mouse_hint"] = True
+        if hint and prefs.get("mouse_hint") != 2:  # the first time: how to draw again (1.4.0's hint was another one)
+            prefs["mouse_hint"] = 2
             self.host.settings.set("draw", prefs)
             self.ink.show_toast(self.host.t("draw_mouse_hint", key=self.host.shortcut_text("draw_shortcut")), 7000)
 
     def go_home(self) -> None:
         """The house button: ET-Notes opens; the drawing and the bar stay, with the normal mouse."""
-        self.use_mouse(hint=False)
+        self.use_mouse(hint=False, clear=False)
         if self.mouse_mode:
             self.host.open_tnotes()
 
@@ -1461,10 +1801,10 @@ class DrawWindow(QWidget):
             return
         self.set_screen(self.host.screen_picture(self))
         self.mouse_mode = False
+        if self.crop is not None and not self.recording():
+            self.set_crop(None)                    # it was a part of the old picture (the one being recorded stays)
         self.open()
         self.host.focus(self)
-        if self.crop is not None:
-            self.set_crop(self.crop)               # the area and its bar, on the new picture
         pending, self._then = self._then, []
         for then in pending:
             then()
@@ -1553,7 +1893,7 @@ class DrawWindow(QWidget):
         p.end()
 
     def _paint_trail(self, p: QPainter) -> None:
-        """The laser line: a red glow that fades out. Parts of about the same age are drawn as one line, so the
+        """The laser line: a glow that fades out. Parts of about the same age are drawn as one line, so the
         see-through glow doesn't make beads where the steps meet."""
         now = time.monotonic()
         runs: list[tuple[float, QPainterPath]] = []
@@ -1571,9 +1911,8 @@ class DrawWindow(QWidget):
             previous = point
         self._trail_rect = QRectF()
         for level, path in runs:
-            for width, alpha, colour in ((16, 0.16, (255, 40, 40)), (8, 0.4, (255, 45, 45)), (3, 1.0, (255, 225, 225))):
-                c = QColor(*colour)
-                c.setAlphaF(alpha * level)
+            for width, alpha, light in ((16, 0.16, 0.58), (8, 0.4, 0.59), (3, 1.0, 0.94)):
+                c = laser_colour(self.laser_hue, light, alpha * level)
                 p.setPen(QPen(c, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 p.drawPath(path)
             self._trail_rect = self._trail_rect.united(path.controlPointRect())
@@ -1680,8 +2019,20 @@ class DrawWindow(QWidget):
         return {"marker": "marker", "eraser": "eraser", "text": "text", "laser": None, "move": None,
                 "crop": None}.get(self.tool, "line")
 
+    def shade(self, name: str) -> QColor:
+        """A colour of the bar, as light or dark as it is now."""
+        return shaded(name, self.shades[name])
+
     def colour_value(self) -> QColor:
-        return QColor(COLOURS[self.colour])
+        return self.shade(self.colour)
+
+    def press_tool(self, name: str) -> None:
+        """A tool's button or key. The area tool's is a switch: pressed again it turns the tool off and takes the area
+        away."""
+        if name == "crop" and (self.crop is not None or (self.tool == "crop" and not self.mouse_mode)):
+            self.crop_off()
+        else:
+            self.set_tool(name)
 
     def set_tool(self, name: str) -> None:
         if self.mouse_mode:                        # a tool in mouse mode means drawing again
@@ -1690,6 +2041,8 @@ class DrawWindow(QWidget):
         if name not in TOOLS or self.current is not None or self.drag is not None or self.crop_drag is not None:
             return
         self.finish_text()
+        if name == "crop" and self.tool != "crop":
+            self.before_crop = self.tool
         self.tool = name
         if name != "move":
             self.selected = self.hovered = None
@@ -1701,6 +2054,24 @@ class DrawWindow(QWidget):
         elif name == "text" and not any(isinstance(item, TextBox) for item in self.page.items):
             self.show_toast(self.host.t("draw_text_hint"), 7000)
 
+    def crop_off(self) -> None:
+        """Turns the area tool off: the area goes, and the tool used before is back. Not while the area is recorded."""
+        if self.recording() or self.crop_drag is not None:
+            self.bar.sync()
+            return
+        if self.tool == "crop":
+            self.tool = self.before_crop
+            self.toast.hide()                      # (how to make an area)
+        self.set_crop(None)
+        self.update_cursor()
+
+    def set_box(self, shape: str) -> None:
+        """The box tool's shape, square or round corners. Choosing one picks the tool, too."""
+        if shape in BOXES:
+            self.box = shape
+            self.bar.show_box()
+            self.set_tool("box")
+
     def set_colour(self, name: str) -> None:
         if self.mouse_mode:
             self.draw_again(lambda: self.set_colour(name))
@@ -1708,18 +2079,71 @@ class DrawWindow(QWidget):
         if name not in COLOURS:
             return
         self.colour = name
-        if self.writing is not None:               # the text being typed takes it
-            self.writing.colour = self.colour_value()
-            self._show_writing()
+        self._colour_writing()
         if self.tool in ("eraser", "move", "laser", "crop"):
             self.set_tool("pen")                   # choosing a colour means drawing
         self.bar.sync()
         self.update_cursor()
 
+    def _colour_writing(self) -> None:
+        """The text being typed takes the bar's colour."""
+        if self.writing is not None:
+            self.writing.colour, self.writing.ink = self.colour_value(), (self.colour, self.shades[self.colour])
+            self._show_writing()
+
+    def change_shade(self, name: str, steps: float, mouse: QPoint | None = None) -> None:
+        """The mouse wheel over a colour of the bar: that colour is picked, and gets lighter or darker by a tenth per
+        turn. Its dot on the bar, the pen and the text being typed show it at once, and how much it is next to the
+        mouse. In mouse mode it stays mouse mode."""
+        if name not in COLOURS or not steps or self._done:
+            return
+        if not self.mouse_mode and (name != self.colour or self.tool in ("eraser", "move", "laser", "crop")):
+            self.set_colour(name)
+        self.colour = name
+        low, high = SHADES.get(name, SHADE_RANGE)
+        level = self.shades[name] + steps
+        if abs(steps) >= 1:
+            level = round(level)                   # whole steps with a wheel; a touchpad's small ones add up
+        self.shades[name] = float(min(high, max(low, level)))
+        self.bar.show_colour(name)
+        self._colour_writing()
+        self.bar.sync()
+        self.update_cursor()
+        self._show_tip("shade", self.shades[name] * 10, self.colour_value(), mouse)
+
+    def turn_wheel(self, steps: float, mouse: QPoint | None = None) -> None:
+        """The mouse wheel (here or over the bar) and + / -: another colour for the laser, another size for the rest."""
+        if self.tool == "laser":
+            self.change_hue(steps, mouse)
+        else:
+            self.change_size(steps, mouse)
+
+    def change_hue(self, steps: float, mouse: QPoint | None = None) -> None:
+        """The laser's colour goes round the colour circle: red, orange, yellow, green, blue, violet, and red again. The
+        line that is still glowing changes with it."""
+        if not steps or self._done:
+            return
+        hue = self.laser_hue + steps * HUE_STEP
+        if abs(steps) >= 1:
+            hue = round(hue / HUE_STEP) * HUE_STEP      # whole steps with a wheel; a touchpad's small ones add up
+        self.laser_hue = float(hue % 360)
+        self.bar.show_laser()
+        self.update_cursor()
+        self.update()
+        self._show_tip("laser", self.laser_hue, laser_colour(self.laser_hue), mouse)
+
+    def _show_tip(self, kind: str, value: float, colour: QColor, mouse: QPoint | None) -> None:
+        """The new size or shade, next to the mouse."""
+        if self.recording() in ("countdown", "recording"):
+            return                                 # it would be in the recording
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):     # the tests and the README pictures
+            self.size_tip.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        self.size_tip.show_size(kind, value, colour, mouse if mouse is not None else QCursor.pos(), self.geometry())
+
     def change_size(self, steps: float, mouse: QPoint | None = None) -> None:
-        """The mouse wheel (here or over the bar) and + / -: the pen, the highlighter, the shapes, the text or the
-        eraser get bigger or smaller, by at least one point per turn. The line being drawn or the text being typed
-        changes at once, and the new size shows next to the mouse."""
+        """The pen, the highlighter, the shapes, the text or the eraser get bigger or smaller, by at least one point per
+        turn of the wheel. The line being drawn or the text being typed changes at once, and the new size shows next to
+        the mouse."""
         kind = self.size_kind()
         if kind is None or not steps or self._done:
             return
@@ -1738,14 +2162,10 @@ class DrawWindow(QWidget):
             self.writing.size = size
             self._show_writing()
         self.update_cursor()
-        if self.recording() not in ("countdown", "recording"):       # (it would be in the recording)
-            if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):     # the tests and the README pictures
-                self.size_tip.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-            colour = self.colour_value()
-            if kind == "marker":
-                colour.setAlphaF(0.75)
-            self.size_tip.show_size(kind, size, colour, mouse if mouse is not None else QCursor.pos(),
-                                    self.geometry())
+        colour = self.colour_value()
+        if kind == "marker":
+            colour.setAlphaF(0.75)
+        self._show_tip(kind, size, colour, mouse)
 
     def show_page(self, name: str) -> None:
         """W, K and the board buttons: the white or black board, and back to the screen with the same key."""
@@ -1763,10 +2183,10 @@ class DrawWindow(QWidget):
         if self.crop_drag is not None:             # the area stays (on every page), as it is now
             self.set_crop(self.crop)
         self.trail.clear()
-        if name == "black" and self.colour == "black":
-            self.colour = "white"
-        elif name == "white" and self.colour == "white":
-            self.colour = "black"
+        board = self.page.background
+        if isinstance(board, QColor) and self.colour in ("black", "white") \
+                and abs(lightness(self.colour_value()) - lightness(board)) < 45:
+            self.colour = "white" if name == "black" else "black"      # a black pen wouldn't show on the black board
         self.rebuild()
         self.update_cursor()
 
@@ -1784,7 +2204,7 @@ class DrawWindow(QWidget):
         elif self.tool == "eraser":
             self.setCursor(ring_cursor(self.sizes["eraser"], ratio))
         elif self.tool == "laser":
-            self.setCursor(laser_cursor(ratio))
+            self.setCursor(laser_cursor(ratio, self.laser_hue))
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
 
@@ -1815,6 +2235,15 @@ class DrawWindow(QWidget):
         self.selected = self.hovered = None
         self.rebuild()
 
+    def clear_all(self) -> None:
+        """The mouse button: nothing is left on the screen and on the boards. Undo on a page brings its own back."""
+        for page in self.pages.values():
+            if page.items:
+                page.remember()
+                page.items = []
+        self.selected = self.hovered = None
+        self.rebuild()
+
     def delete(self) -> None:
         """Delete: the chosen picture or text, or everything on the page when none is chosen (Ctrl+Z brings it
         back)."""
@@ -1840,8 +2269,10 @@ class DrawWindow(QWidget):
     def new_text(self, start: QPointF, text: str = "", wrap: float | None = None) -> TextBox:
         """A text box in the chosen colour and size that starts at start (its first line's left end; the right end for
         text from the right)."""
-        return TextBox(self.text_font, self.page, QRectF(self.rect()), start, self.colour_value(), self.sizes["text"],
-                       text, wrap, self.layoutDirection() == Qt.LayoutDirection.RightToLeft)
+        box = TextBox(self.text_font, self.page, QRectF(self.rect()), start, self.colour_value(), self.sizes["text"],
+                      text, wrap, self.layoutDirection() == Qt.LayoutDirection.RightToLeft)
+        box.ink = (self.colour, self.shades[self.colour])
+        return box
 
     def text_at(self, point: QPointF) -> TextBox | None:
         """The text under the mouse; none where a picture pasted later covers it, so a new one can go on that."""
@@ -1866,13 +2297,16 @@ class DrawWindow(QWidget):
         self._written = (self.page.items.index(box), box.state())
         self.page.items.remove(box)
         self.sizes["text"] = min(SIZES["text"][2], box.size)
-        self.colour = next((name for name, value in COLOURS.items() if QColor(value) == box.colour), self.colour)
+        if box.ink is not None:
+            self.colour, self.shades[box.ink[0]] = box.ink
+            self.bar.show_colour(self.colour)
         self._begin_text(box, click)
 
     def _begin_text(self, box: TextBox, click: QPointF | None = None) -> None:
         self.writing = box
         self.selected = self.hovered = None
         self.editor.begin(box, click.toPoint() if click is not None else None)
+        self.language.refresh()
         self.rebuild()
 
     def text_typed(self, text: str) -> None:
@@ -1884,7 +2318,13 @@ class DrawWindow(QWidget):
     def _show_writing(self) -> None:
         self.writing.layout()
         self.editor.fit(self.writing)
+        self.language.refresh()                    # it stays at the frame, which grows
         self.update()
+
+    def next_language(self) -> None:
+        """The sign at the text and Ctrl+Space: the keys type the next language."""
+        self.host.next_typing_language()
+        self.language.refresh()
 
     def finish_text(self) -> bool:
         """The text being typed becomes part of the drawing; an empty one is forgotten (an old one that was emptied is
@@ -1895,6 +2335,7 @@ class DrawWindow(QWidget):
             return False
         written, self._written = self._written, None
         self.editor.hide()
+        self.language.hide()
         self.setFocus()
         empty, now = not box.text.strip(), box.state()
         if written is None:
@@ -2063,6 +2504,7 @@ class DrawWindow(QWidget):
             self.crop_bar.show()
             self.crop_bar.raise_()
         self.update()
+        self.bar.sync()                            # its button is lit as long as there is an area
 
     def _snap(self, rect: QRectF) -> QRectF:
         """On whole pixels of the screen picture (so a copy has sharp edges), and inside the window."""
@@ -2189,6 +2631,7 @@ class DrawWindow(QWidget):
         if self.toast.isVisible():                     # a message never stays in the way of drawing
             self.toast.hide()
         self.size_tip.hide()
+        self.bar.more.hide()
         if self.writing is not None:                   # a click beside the text finishes it, and does nothing else;
             typed = self.finish_text()                 # with nothing typed yet it is where the text should go instead
             if button != Qt.MouseButton.LeftButton or (typed and self.text_at(point) is None):
@@ -2214,7 +2657,7 @@ class DrawWindow(QWidget):
         else:
             width = self.sizes["marker" if self.tool == "marker" else "line"]
             points = [point, point] if self.tool in SHAPES else [point]
-            self.current = (self.tool, self.colour_value(), width, points)
+            self.current = (self.box if self.tool == "box" else self.tool, self.colour_value(), width, points)
             self.update(self._live_rect())
 
     def mouseDoubleClickEvent(self, event):
@@ -2318,7 +2761,7 @@ class DrawWindow(QWidget):
 
     def wheelEvent(self, event):
         if event.phase() != Qt.ScrollPhase.ScrollMomentum:      # (a Mac's trackpad rolls on after the fingers left)
-            self.change_size(event.angleDelta().y() / 120, event.globalPosition().toPoint())
+            self.turn_wheel(event.angleDelta().y() / 120, event.globalPosition().toPoint())
         event.accept()
 
     # ---- the keyboard
@@ -2345,13 +2788,13 @@ class DrawWindow(QWidget):
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.delete()
         elif key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal) or vk in (VK_ADD, VK_OEM_PLUS):
-            self.change_size(1)
+            self.turn_wheel(1)
         elif key in (Qt.Key.Key_Minus, Qt.Key.Key_Underscore) or vk in (VK_SUBTRACT, VK_OEM_MINUS):
-            self.change_size(-1)
+            self.turn_wheel(-1)
         elif letter and not (ctrl or alt):
             tools = {key_: name for name, key_ in TOOLS.items()}
             if letter in tools:
-                self.set_tool(tools[letter])
+                self.press_tool(tools[letter])
             elif letter.isdigit() and 1 <= int(letter) <= len(COLOURS):
                 self.set_colour(list(COLOURS)[int(letter) - 1])
             elif letter == "W":
@@ -2366,7 +2809,9 @@ class DrawWindow(QWidget):
     def escape(self) -> None:
         """Esc stops what is going on first (a text, a line, a change of the area, a recording, a chosen picture, the
         area); with nothing going on it ends draw mode."""
-        if self.writing is not None:
+        if self.bar.more.isVisible():
+            self.bar.more.hide()
+        elif self.writing is not None:
             self.finish_text()
         elif self.text_press is not None:
             self.text_press = self.text_frame = None
@@ -2477,7 +2922,7 @@ class DrawWindow(QWidget):
         if state or busy or self._done or self._returning or self.recorder.busy() or kind not in ("video", "gif"):
             return
         if self.page.name == "screen" and not self.mouse_mode:
-            self.use_mouse(hint=False)             # the real screen, with the drawing over it
+            self.use_mouse(hint=False, clear=False, keep_area=True)    # the real screen, with the drawing over it
         area = QRectF(self.crop) if self.crop is not None else QRectF(self.rect())
         folder = Path(self.host.videos_folder() if kind == "video" else self.host.pictures_folder())
         path = pictures.unique_path(folder, time.strftime("ET-Notes %Y-%m-%d %H.%M.%S"),
@@ -2490,6 +2935,7 @@ class DrawWindow(QWidget):
         self.ink.toast.hide()
         self.size_tip.hide()
         self.crop_bar.hide()
+        self.language.hide()
         record.keep_out_of_recordings(self.bar, True)
         self._rec_timer.start()
         self._show_count()
@@ -2552,6 +2998,7 @@ class DrawWindow(QWidget):
         self.bar.show_recording("")
         if self.crop is not None and not self.mouse_mode and not self._returning:
             self.set_crop(self.crop)
+        self.language.refresh()
         self.update()
         self.ink.update()
 
@@ -2605,8 +3052,14 @@ class DrawWindow(QWidget):
                         ("white", tools.boards["white"]),
                         ("record", tools.record), ("gif", tools.gif)]
                        + list(tools.tools.items()) + [(f"colour-{n}", b) for n, b in tools.colours.items()]}
-        place = tools.pos() - self.geometry().topLeft()
+        place, more = tools.pos() - self.geometry().topLeft(), tools.more
         return {"visible": self.isVisible(), "page": self.page.name, "tool": self.tool, "colour": self.colour,
+                "box": self.box, "laser_hue": round(self.laser_hue, 1),
+                "shades": {name: level for name, level in self.shades.items() if level},
+                "ink_colour": self.colour_value().name(),
+                "lit": [name for name, button in [("mouse", tools.mouse), *tools.tools.items()] if button.isChecked()],
+                "more": {"shape": more.shape, "button": on_bar(more.button), "window": int(more.winId())}
+                if more.isVisible() else None,
                 "sizes": {kind: round(size, 2) for kind, size in self.sizes.items()},
                 "items": {name: [item.kind for item in page.items] for name, page in self.pages.items()},
                 "texts": [[item.text, rect(item.rect), item.colour.name(), round(item.size, 1)]
@@ -2614,6 +3067,8 @@ class DrawWindow(QWidget):
                 "writing": {"text": self.writing.text, "rect": rect(self.writing.rect), "size": self.writing.size,
                             "colour": self.writing.colour.name(), "keys": self.editor.hasFocus()}
                 if self.writing is not None else None,
+                "language": [self.language.text(), rect(QRectF(self.language.geometry()))]
+                if self.language.isVisible() else None,
                 "size_tip": self.size_tip.text() if self.size_tip.isVisible() else "",
                 "widths": [item.width for item in self.page.items if isinstance(item, Stroke)],
                 "pictures": [rect(item.rect) for item in self.page.items if isinstance(item, Picture)],
