@@ -1,8 +1,7 @@
-What's new in 1.9.1:
-- Draw mode's move tool now moves everything you draw: lines, arrows, boxes and circles too, not only texts and pictures
-- Drag a corner of a line or shape to make it bigger or smaller (an arrow: one of its ends). Delete removes the chosen one
-- Recordings: clicking a tool while recording no longer leaves a black box where the bar is (Windows 10)
-- Recordings no longer start with the tip of a button in them
+What's new in 1.9.2:
+- Draw mode's move tool now turns what you draw: lines, shapes, texts and pictures
+- Hold the mouse a little outside a corner of what you chose (an arrow: past one of its ends): it becomes a round arrow, and dragging turns it. The round arrow in its middle turns it too
+- Shift turns in steps of 15 degrees. A turned text is straight while you type in it
 
 **Draw mode** opens with **Ctrl+Alt+D** (on a Mac **⌘⌥D**). The mouse button is the first one after the colours. To keep your drawing while you use your other windows, click the house button instead: it opens ET-Notes and leaves the drawing on the screen.
 
