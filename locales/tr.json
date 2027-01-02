@@ -129,7 +129,7 @@
   "draw_shade": "Fare tekerleği: daha açık veya daha koyu",
   "draw_hue": "Fare tekerleği: başka renk",
   "draw_eraser": "Silgi (veya farenin sağ tuşuyla sürükleyin)",
-  "draw_move": "Çizgileri, şekilleri, metinleri ve resimleri taşı (boyutunu değiştirmek için bir köşeyi sürükleyin)",
+  "draw_move": "Çizgileri, şekilleri, metinleri ve resimleri taşı (boyutunu değiştirmek için bir köşeyi, döndürmek için köşenin hemen dışını veya ortadaki yuvarlak oku sürükleyin)",
   "draw_crop": "Alan: yalnızca bir bölümü kopyala veya kaydet",
   "draw_crop_off": "Tekrar basın: kapalı",
   "draw_red": "Kırmızı",

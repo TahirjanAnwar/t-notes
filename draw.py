@@ -17,7 +17,8 @@ and in recordings like any other window.
     files can be dragged in
   - the move tool (M) moves everything on the page: lines, boxes, circles, arrows, texts and pictures. A line is taken
     at the line itself or close beside it, an empty box or circle also inside. A corner makes them bigger or smaller
-    (an arrow: its ends), and Delete removes the chosen one
+    (an arrow: its ends), and Delete removes the chosen one. A little outside a corner the mouse becomes a round
+    arrow and turns it, as does the round arrow in its middle (Shift: in steps of 15 degrees)
   - Ctrl+C copies the page as one picture, Ctrl+S saves it: as a PNG, a JPG, or whichever of the two is smaller
     (right-click a save button to choose; pictures.py). Both also land in ET-Notes' Quick view. Ctrl+Z undoes; Esc
     ends draw mode
@@ -89,6 +90,12 @@ HUE_STEP = 15                     # one turn of the wheel with the laser: so man
 UNDO_LIMIT = 200
 HANDLE = 6                        # half the size of the squares on the corners of what the move tool chose
 GRAB = 8                          # the move tool takes a line from so far beside it: a thin one is hard to hit
+TURN_REACH = 26                   # so far outside a corner of what the move tool chose, the mouse turns it
+GRIP = 11                         # the radius of the round arrow in its middle, which turns it too
+GRIP_ROOM = 80                    # ... on what is at least this wide and high (an arrow: GRIP_ARROW long),
+GRIP_ARROW = 110                  # so there is room left to take it and move it
+TURN_STEP = 15                    # with Shift it turns in steps of so many degrees
+TURN_SNAP = 2.5                   # without Shift it stops at straight (every 90 degrees) when it is this close
 GREY, WHITE, BLUE = "#c9cbd3", "#ffffff", "#0099ff"
 GLYPH_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 GLYPHS = {"pen": "", "marker": "", "arrow": "", "box": "", "circle": "",
@@ -333,7 +340,84 @@ def laser_cursor(ratio: float, hue: float) -> QCursor:
     return QCursor(pixmap)
 
 
+def paint_turn_sign(p: QPainter, centre: QPointF, radius: float, colour: QColor, width: float) -> None:
+    """A round arrow: three quarters of a circle that ends in an arrow head. It says: this turns."""
+    start, sweep = 150.0, -270.0                   # (degrees, counted as Qt does: anticlockwise from 3 o'clock)
+    box = QRectF(centre.x() - radius, centre.y() - radius, 2 * radius, 2 * radius)
+    path = QPainterPath()
+    path.arcMoveTo(box, start)
+    path.arcTo(box, start, sweep)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(colour, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawPath(path)
+    end = math.radians(start + sweep)
+    tip = QPointF(centre.x() + radius * math.cos(end), centre.y() - radius * math.sin(end))
+    along, out = QPointF(math.sin(end), math.cos(end)), QPointF(math.cos(end), -math.sin(end))
+    head = max(2.5, radius * 0.62)
+    p.setBrush(colour)
+    p.drawPolygon(QPolygonF([tip + along * head, tip + out * head * 0.8, tip - out * head * 0.8]))
+
+
+@functools.lru_cache(maxsize=8)
+def turn_cursor(ratio: float) -> QCursor:
+    """The mouse where the move tool turns something: a round arrow, dark in a white edge so it shows on anything."""
+    pixmap, centre = cursor_pixmap(18, ratio)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    paint_turn_sign(p, QPointF(centre, centre), 7.5, QColor(WHITE), 4.6)
+    paint_turn_sign(p, QPointF(centre, centre), 7.5, QColor("#16171c"), 2.0)
+    p.end()
+    return QCursor(pixmap)                        # the hot spot is the middle
+
+
 # ---------------------------------------------------------------- what is drawn
+
+def turned(point: QPointF, centre: QPointF, degrees: float) -> QPointF:
+    """The point turned around centre, clockwise on the screen (as QPainter.rotate turns)."""
+    angle = math.radians(degrees)
+    cos, sin = math.cos(angle), math.sin(angle)
+    dx, dy = point.x() - centre.x(), point.y() - centre.y()
+    return QPointF(centre.x() + dx * cos - dy * sin, centre.y() + dx * sin + dy * cos)
+
+
+class Turnable:
+    """What a line, a shape, a picture and a text share: each can be turned around the middle of its frame (rect).
+    angle is how far, in degrees clockwise; 0 is straight, and then nothing here changes anything. rect, and all
+    that is measured in it (its handles, what touches it), is the frame before it is turned: local() brings a point
+    of the page into that frame, on_page() takes one back. state() ends with the angle, so undo keeps it."""
+    __slots__ = ()
+
+    def local(self, point: QPointF) -> QPointF:
+        return turned(point, self.rect.center(), -self.angle) if self.angle else point
+
+    def on_page(self, point: QPointF) -> QPointF:
+        return turned(point, self.rect.center(), self.angle) if self.angle else point
+
+    def contains(self, point: QPointF) -> bool:
+        """Is this point of the page inside its frame?"""
+        return self.rect.contains(self.local(point))
+
+    def turn(self, p: QPainter) -> None:
+        """What is painted after this is turned as it is (between p.save() and p.restore())."""
+        if self.angle:
+            centre = self.rect.center()
+            p.translate(centre)
+            p.rotate(self.angle)
+            p.translate(-centre)
+
+    def pivot(self) -> QPointF:
+        """The point it turns around."""
+        return self.rect.center()
+
+    def facing(self, state) -> float:
+        """Which way it faced at state, in degrees."""
+        return state[-1]
+
+    def turn_from(self, state, by: float) -> None:
+        """Turned by so many degrees from how it was at state."""
+        angle = (state[-1] + by) % 360
+        self.angle = 0.0 if min(angle, 360 - angle) < 1e-6 else angle
+
 
 def smooth_path(points: list[QPointF]) -> QPainterPath:
     """A soft line through the mouse positions: curves from the middle of one step to the middle of the next."""
@@ -406,13 +490,14 @@ def paint_line(p: QPainter, kind: str, colour: QColor, width: float, path: QPain
         p.drawPolygon(head)
 
 
-class Stroke:
+class Stroke(Turnable):
     """A finished line or shape: kind is pen, marker, arrow, box, rbox (round corners) or circle. rect is the frame that
-    the move tool shows around it, a little away from the line."""
-    __slots__ = ("kind", "colour", "width", "points", "path", "head", "rect", "_outlines")
+    the move tool shows around it, a little away from the line. Turned, it keeps its points and has an angle; only an
+    arrow, which has ends and no frame of its own, gets new ends instead."""
+    __slots__ = ("kind", "colour", "width", "points", "path", "head", "rect", "angle", "_outlines")
 
     def __init__(self, kind: str, colour: QColor, width: float, points: list[QPointF]):
-        self.kind, self.colour, self.width = kind, QColor(colour), width
+        self.kind, self.colour, self.width, self.angle = kind, QColor(colour), width, 0.0
         self._shape(points)
 
     def _shape(self, points: list[QPointF]) -> None:
@@ -427,14 +512,38 @@ class Stroke:
         self._outlines: dict[float, QPainterPath] = {}
 
     def paint(self, p: QPainter) -> None:
+        if not self.angle:
+            paint_line(p, self.kind, self.colour, self.width, self.path, self.head)
+            return
+        p.save()
+        self.turn(p)
         paint_line(p, self.kind, self.colour, self.width, self.path, self.head)
+        p.restore()
 
-    def state(self) -> list[QPointF]:
-        return self.points
+    def state(self) -> tuple[list[QPointF], float]:
+        return self.points, self.angle
 
-    def restore(self, state: list[QPointF]) -> None:
-        if state is not self.points:
-            self._shape(state)
+    def restore(self, state: tuple[list[QPointF], float]) -> None:
+        points, self.angle = state
+        if points is not self.points:
+            self._shape(points)
+
+    def pivot(self) -> QPointF:
+        return (self.points[0] + self.points[-1]) * 0.5 if self.kind == "arrow" else self.rect.center()
+
+    def facing(self, state) -> float:
+        if self.kind != "arrow":
+            return state[-1]
+        way = state[0][-1] - state[0][0]
+        return math.degrees(math.atan2(way.y(), way.x()))
+
+    def turn_from(self, state, by: float) -> None:
+        if self.kind != "arrow":
+            Turnable.turn_from(self, state, by)
+            return
+        points = state[0]
+        middle = (points[0] + points[-1]) * 0.5
+        self._shape([turned(point, middle, by) for point in points])
 
     def move_to(self, corner: QPointF) -> None:
         by = corner - self.rect.topLeft()
@@ -446,9 +555,11 @@ class Stroke:
             return list(self.points)
         return corners(self.rect) if len(self.points) > 1 else []
 
-    def resize(self, handle: int, by: QPointF, state: list[QPointF], shift: bool = False) -> None:
-        """Its handle was dragged that far from where it was at state. Boxes, circles and arrows follow the mouse as
-        while they are drawn (also with Shift); a pen line keeps its shape. The other corner or end stays."""
+    def resize(self, handle: int, by: QPointF, state: tuple[list[QPointF], float], shift: bool = False) -> None:
+        """Its handle was dragged that far from where it was at state (for a turned one: as its own frame sees it).
+        Boxes, circles and arrows follow the mouse as while they are drawn (also with Shift); a pen line keeps its
+        shape. The other corner or end stays."""
+        state = state[0]
         spots = state if self.kind == "arrow" else corners(QPolygonF(state).boundingRect())
         spot, fixed = spots[handle], spots[handle - len(spots) // 2]
         moved = spot + by
@@ -464,6 +575,7 @@ class Stroke:
 
     def touches(self, point: QPointF, radius: float) -> bool:
         """True when a circle around point (the eraser, or the mouse with the move tool) touches this line."""
+        point = self.local(point)
         if not self.rect.adjusted(-radius, -radius, radius, radius).contains(point):
             return False
         if self.head is not None and self.head.containsPoint(point, Qt.FillRule.OddEvenFill):
@@ -480,25 +592,31 @@ class Stroke:
 
     def is_around(self, point: QPointF) -> bool:
         """Is the point inside this box or circle?"""
-        return self.kind in ("box", "rbox", "circle") and self.path.contains(point)
+        return self.kind in ("box", "rbox", "circle") and self.path.contains(self.local(point))
 
 
-class Picture:
-    """A pasted picture: the image and where it is on the screen (in screen points)."""
-    __slots__ = ("image", "rect")
+class Picture(Turnable):
+    """A pasted picture: the image, where it is on the screen (in screen points) and how far it is turned."""
+    __slots__ = ("image", "rect", "angle")
     kind = "picture"
 
     def __init__(self, image: QImage, rect: QRectF):
-        self.image, self.rect = image, QRectF(rect)
+        self.image, self.rect, self.angle = image, QRectF(rect), 0.0
 
     def paint(self, p: QPainter) -> None:
+        if not self.angle:
+            p.drawImage(self.rect, self.image)
+            return
+        p.save()
+        self.turn(p)
         p.drawImage(self.rect, self.image)
+        p.restore()
 
-    def state(self) -> QRectF:
-        return QRectF(self.rect)
+    def state(self) -> tuple[QRectF, float]:
+        return QRectF(self.rect), self.angle
 
-    def restore(self, state: QRectF) -> None:
-        self.rect = QRectF(state)
+    def restore(self, state: tuple[QRectF, float]) -> None:
+        self.rect, self.angle = QRectF(state[0]), state[1]
 
     def move_to(self, corner: QPointF) -> None:
         self.rect.moveTo(corner)
@@ -506,9 +624,9 @@ class Picture:
     def handles(self) -> list[QPointF]:
         return corners(self.rect)
 
-    def resize_from(self, state: QRectF, scale: float) -> None:
+    def resize_from(self, state: tuple[QRectF, float], scale: float) -> None:
         """As big as scale times what it was at state (its place comes after, with move_to)."""
-        self.rect.setSize(QSizeF(state.width() * scale, state.height() * scale))
+        self.rect.setSize(QSizeF(state[0].width() * scale, state[0].height() * scale))
 
 
 def reads_rtl(text: str) -> bool | None:
@@ -538,14 +656,15 @@ def other_parts(line: str) -> list[tuple[int, int]]:
     return parts
 
 
-class TextBox:
+class TextBox(Turnable):
     """Typed text: the words, the colour, how high the letters are, and where the text starts: at its left end, or at
     its right end when it runs from the right. It is as wide as its longest line, up to the edge of the screen; one
     whose box was dragged keeps that width (wrap). font_for(text, size) gives the font, rtl is the direction until
     there are letters. A thin edge around the letters keeps them readable on any picture (page: what it is written on).
-    It is laid out the same way while it is typed and afterwards, so nothing moves at the end."""
+    It is laid out the same way while it is typed and afterwards, so nothing moves at the end. A turned text (angle)
+    is straight while it is typed, and turns back when it is finished."""
     __slots__ = ("text", "colour", "ink", "size", "start", "wrap", "room", "rtl", "area", "font_for", "page", "rect",
-                 "doc", "edge")
+                 "doc", "edge", "angle")
     kind = "text"
 
     def __init__(self, font_for, page: "Page", area: QRectF, start: QPointF, colour: QColor, size: float,
@@ -555,6 +674,7 @@ class TextBox:
         self.colour, self.size, self.text, self.wrap = QColor(colour), size, text, wrap
         self.ink: tuple[str, float] | None = None  # the bar's colour and shade it was written in
         self.room: float | None = None             # how wide lines may get once it was moved (None: to the edge)
+        self.angle = 0.0
         self.layout()
 
     def from_right(self) -> bool:
@@ -609,24 +729,27 @@ class TextBox:
         self.rect = QRectF(round(x), round(y), width, height)      # whole points, as the editor's place is
 
     def paint(self, p: QPainter) -> None:
-        self.paint_edge(p)
         p.save()
+        self.turn(p)
+        self.paint_edge(p)
         p.translate(self.rect.topLeft())
         self.doc.drawContents(p)
         p.restore()
 
     def paint_edge(self, p: QPainter) -> None:
-        """The edge around the letters, which goes under them (also under the editor's while they are typed)."""
+        """The edge around the letters, which goes under them (also under the editor's while they are typed: straight,
+        as the editor is)."""
         p.save()
         p.translate(self.rect.topLeft())
         self.edge.drawContents(p)
         p.restore()
 
     def state(self) -> tuple:
-        return self.text, QColor(self.colour), self.size, QPointF(self.start), self.wrap, self.room, self.ink
+        return (self.text, QColor(self.colour), self.size, QPointF(self.start), self.wrap, self.room, self.ink,
+                self.angle)
 
     def restore(self, state: tuple) -> None:
-        text, colour, size, start, self.wrap, self.room, self.ink = state
+        text, colour, size, start, self.wrap, self.room, self.ink, self.angle = state
         self.text, self.colour, self.size, self.start = text, QColor(colour), size, QPointF(start)
         self.layout()
 
@@ -653,6 +776,7 @@ class TextBox:
 
     def touches(self, point: QPointF, radius: float) -> bool:
         """True when the eraser, a circle around point, touches this text."""
+        point = self.local(point)
         r = self.rect.adjusted(TEXT_MARGIN, TEXT_MARGIN, -TEXT_MARGIN, -TEXT_MARGIN)
         dx = max(r.left() - point.x(), 0.0, point.x() - r.right())
         dy = max(r.top() - point.y(), 0.0, point.y() - r.bottom())
@@ -1674,8 +1798,10 @@ class DrawWindow(QWidget):
         self.laser_down = False
         self.selected: Stroke | Picture | TextBox | None = None      # with the move tool: what it chose, and what is
         self.hovered: Stroke | Picture | TextBox | None = None       # under the mouse
-        self.drag: tuple | None = None             # moving or resizing it: kind, handle, start, its rect and its
-        #                                            state then
+        self.drag: tuple | None = None             # moving, resizing or turning it: kind, handle, start, its rect
+        #                                            and its state then
+        self._turn_start: float | None = None      # turning it: which way the mouse was from its middle at first,
+        self._pivot = QPointF()                    # and that middle
         self.writing: TextBox | None = None        # the text being typed (its words are in the editor)
         self._written: tuple | None = None         # ... where it was on the page and how, when it is an old one
         self.text_press: tuple | None = None       # a press with the text tool: the text there (or None), the point
@@ -1941,27 +2067,40 @@ class DrawWindow(QWidget):
         if self.writing is not None:
             self.writing.paint_edge(p)             # (the letters are the editor's, over this)
         elif self.tool == "text":
-            frame = self.text_frame if self.text_frame is not None else self.hovered.rect if self.hovered else None
-            if frame is not None:                  # the box being dragged, or the text a click would change
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(BLUE), 1.2, Qt.PenStyle.DashLine))
-                p.drawRect(frame)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(BLUE), 1.2, Qt.PenStyle.DashLine))
+            if self.text_frame is not None:        # the box being dragged,
+                p.drawRect(self.text_frame)
+            elif self.hovered is not None:         # or the text a click would change
+                self._paint_frame(p, self.hovered)
         if self.tool == "move":
             p.setBrush(Qt.BrushStyle.NoBrush)
             if self.hovered is not None and self.hovered is not self.selected:
                 p.setPen(QPen(QColor(BLUE), 1.5, Qt.PenStyle.DashLine))
-                p.drawRect(self.hovered.rect)
+                self._paint_frame(p, self.hovered)
             if self.selected is not None:
                 p.setPen(QPen(QColor(BLUE), 1.5))
-                p.drawRect(self.selected.rect)
-                p.setBrush(QColor(WHITE))
-                for spot in self.selected.handles():
-                    p.drawRect(QRectF(spot.x() - HANDLE, spot.y() - HANDLE, 2 * HANDLE, 2 * HANDLE))
+                self._paint_frame(p, self.selected, handles=True)
         if self.trail:
             self._paint_trail(p)
         if self.crop is not None:
             self._paint_crop(p)
         p.end()
+
+    def _paint_frame(self, p: QPainter, item: Stroke | Picture | TextBox, handles: bool = False) -> None:
+        """The frame around something, turned as it is, in the pen that is set. handles: also the squares that make
+        it bigger or smaller, and the round arrow in its middle that turns it."""
+        p.save()
+        item.turn(p)
+        p.drawRect(item.rect)
+        if handles:
+            p.setBrush(QColor(WHITE))
+            for spot in item.handles():
+                p.drawRect(QRectF(spot.x() - HANDLE, spot.y() - HANDLE, 2 * HANDLE, 2 * HANDLE))
+            if self.has_grip(item):
+                p.drawEllipse(item.pivot(), GRIP, GRIP)
+                paint_turn_sign(p, item.pivot(), GRIP * 0.52, QColor(BLUE), 1.7)
+        p.restore()
 
     def _paint_trail(self, p: QPainter) -> None:
         """The laser line: a glow that fades out. Parts of about the same age are drawn as one line, so the
@@ -2348,7 +2487,7 @@ class DrawWindow(QWidget):
     def text_at(self, point: QPointF) -> TextBox | None:
         """The text under the mouse; none where a picture pasted later covers it, so a new one can go on that."""
         item = next((item for item in reversed(self.page.items)
-                     if isinstance(item, (Picture, TextBox)) and item.rect.contains(point)), None)
+                     if isinstance(item, (Picture, TextBox)) and item.contains(point)), None)
         return item if isinstance(item, TextBox) else None
 
     def write_at(self, point: QPointF, frame: QRectF | None = None) -> None:
@@ -2372,7 +2511,7 @@ class DrawWindow(QWidget):
         if box.ink is not None:
             self.colour, self.shades[box.ink[0]] = box.ink
             self.bar.show_colour(self.colour)
-        self._begin_text(box, click)
+        self._begin_text(box, box.local(click) if click is not None else None)     # (it is typed straight)
 
     def _begin_text(self, box: TextBox, click: QPointF | None = None) -> None:
         self.writing = box
@@ -2513,10 +2652,10 @@ class DrawWindow(QWidget):
                     return item
                 if near is None and item.touches(point, GRAB):
                     near = item
-            elif item.rect.contains(point):
+            elif item.contains(point):
                 return near or item
         around = [item for item in self.page.items if isinstance(item, Stroke)
-                  and (item.is_around(point) or item is self.selected and item.rect.contains(point))]
+                  and (item.is_around(point) or item is self.selected and item.contains(point))]
         return near or min(around, key=lambda item: item.rect.width() * item.rect.height(), default=None)
 
     def handle_at(self, point: QPointF) -> int | None:
@@ -2524,6 +2663,7 @@ class DrawWindow(QWidget):
         its middle than to a handle it moves."""
         if self.selected is None:
             return None
+        point = self.selected.local(point)         # (a turned one: as its own frame sees the mouse)
         middle = (point - self.selected.rect.center()).manhattanLength()
         for number, spot in enumerate(self.selected.handles()):
             away = point - spot
@@ -2531,13 +2671,52 @@ class DrawWindow(QWidget):
                 return number
         return None
 
+    @staticmethod
+    def has_grip(item: Stroke | Picture | TextBox) -> bool:
+        """Does the chosen one show the round arrow in its middle? Only with room left around it to take and move it;
+        a dot has none."""
+        if item.kind == "arrow":
+            way = item.points[-1] - item.points[0]
+            return math.hypot(way.x(), way.y()) >= GRIP_ARROW
+        return bool(item.handles()) and min(item.rect.width(), item.rect.height()) >= GRIP_ROOM
+
+    def turn_at(self, point: QPointF) -> bool:
+        """Is the mouse where the chosen one is turned: a little outside one of its corners (an arrow: past one of its
+        ends), or on the round arrow in its middle? (Its handles come first: handle_at.)"""
+        item = self.selected
+        if item is None or not item.handles():
+            return False
+        point, pivot = item.local(point), item.pivot()
+        reach = math.hypot(point.x() - pivot.x(), point.y() - pivot.y())
+        if self.has_grip(item) and reach <= GRIP:
+            return True
+        if item.kind != "arrow" and item.rect.contains(point):
+            return False
+        for spot in item.handles():
+            if math.hypot(point.x() - spot.x(), point.y() - spot.y()) <= TURN_REACH and (
+                    item.kind != "arrow" or reach > math.hypot(spot.x() - pivot.x(), spot.y() - pivot.y())):
+                return True
+        return False
+
+    def _corner_cursor(self, handle: int) -> Qt.CursorShape:
+        """The mouse over a corner: an arrow along the way that corner is pulled, also when it is turned."""
+        item = self.selected
+        if not item.angle:
+            return Qt.CursorShape.SizeFDiagCursor if handle in (0, 2) else Qt.CursorShape.SizeBDiagCursor
+        way = item.on_page(item.handles()[handle]) - item.rect.center()
+        return (Qt.CursorShape.SizeHorCursor, Qt.CursorShape.SizeFDiagCursor, Qt.CursorShape.SizeVerCursor,
+                Qt.CursorShape.SizeBDiagCursor)[round(math.degrees(math.atan2(way.y(), way.x())) / 45) % 4]
+
     def _hover(self, point: QPointF) -> None:
         handle = self.handle_at(point)
-        hovered = self.movable_at(point) if handle is None else None
-        if handle is not None and self.selected.kind == "arrow":
+        turn = handle is None and self.turn_at(point)
+        hovered = self.movable_at(point) if handle is None and not turn else None
+        if turn:
+            self.setCursor(turn_cursor(self.devicePixelRatioF()))
+        elif handle is not None and self.selected.kind == "arrow":
             self.setCursor(Qt.CursorShape.CrossCursor)
         elif handle is not None:
-            self.setCursor(Qt.CursorShape.SizeFDiagCursor if handle in (0, 2) else Qt.CursorShape.SizeBDiagCursor)
+            self.setCursor(self._corner_cursor(handle))
         else:
             self.setCursor(Qt.CursorShape.OpenHandCursor if hovered else Qt.CursorShape.ArrowCursor)
         if hovered is not self.hovered:
@@ -2548,6 +2727,10 @@ class DrawWindow(QWidget):
         handle = self.handle_at(point)
         if handle is not None:
             self.drag = ("resize", handle, point, QRectF(self.selected.rect), self.selected.state())
+        elif self.turn_at(point):
+            self.drag = ("turn", None, point, QRectF(self.selected.rect), self.selected.state())
+            self._pivot, self._turn_start = self.selected.pivot(), None
+            self._turn_to(point)                   # (which way the mouse is from the middle now)
         else:
             self.selected = self.movable_at(point)
             self.drag = ("move", None, point, QRectF(self.selected.rect), self.selected.state()) if self.selected \
@@ -2559,24 +2742,62 @@ class DrawWindow(QWidget):
 
     def _drag_to(self, point: QPointF, shift: bool = False) -> None:
         kind, handle, start, rect, state = self.drag
+        if kind == "turn":
+            self._turn_to(point, shift)
+            return
         if not self._drag_saved:
             if (point - start).manhattanLength() < 2:
                 return
             self.page.remember()
             self._drag_saved = True
+        item = self.selected
+        angle = item.angle if kind == "resize" else 0.0
         if kind == "move":
-            self.selected.move_to(rect.topLeft() + point - start)
-        elif isinstance(self.selected, Stroke):
-            self.selected.resize(handle, point - start, state, shift)
-        else:                                      # a corner: it keeps its shape, and the other corner stays
-            fixed = corners(rect)[(handle + 2) % 4]
-            scale = max(abs(point.x() - fixed.x()) / max(1.0, rect.width()),
-                        abs(point.y() - fixed.y()) / max(1.0, rect.height()))
-            scale = max(scale, 16 / max(1.0, min(rect.width(), rect.height())))
-            self.selected.resize_from(state, scale)
-            width, height = self.selected.rect.width(), self.selected.rect.height()
-            self.selected.move_to(QPointF(fixed.x() - width if handle in (0, 3) else fixed.x(),
-                                          fixed.y() - height if handle in (0, 1) else fixed.y()))
+            item.move_to(rect.topLeft() + point - start)
+        else:
+            if angle:                              # a turned one: the mouse as its own frame sees it
+                point, start = turned(point, rect.center(), -angle), turned(start, rect.center(), -angle)
+            if isinstance(item, Stroke):
+                item.resize(handle, point - start, state, shift)
+            else:                                  # a corner: it keeps its shape, and the other corner stays
+                fixed = corners(rect)[(handle + 2) % 4]
+                scale = max(abs(point.x() - fixed.x()) / max(1.0, rect.width()),
+                            abs(point.y() - fixed.y()) / max(1.0, rect.height()))
+                scale = max(scale, 16 / max(1.0, min(rect.width(), rect.height())))
+                item.resize_from(state, scale)
+                width, height = item.rect.width(), item.rect.height()
+                item.move_to(QPointF(fixed.x() - width if handle in (0, 3) else fixed.x(),
+                                     fixed.y() - height if handle in (0, 1) else fixed.y()))
+            if angle:                              # it turns around its middle, which is elsewhere now: back, so
+                across = (handle + 2) % 4          # the other corner stays where it is on the page
+                stays = turned(corners(rect)[across], rect.center(), angle)
+                item.move_to(item.rect.topLeft() + stays - item.on_page(corners(item.rect)[across]))
+        self.fast = True
+        self.rebuild()
+
+    def _turn_to(self, point: QPointF, shift: bool = False) -> None:
+        """Turns the chosen one as the mouse goes around its middle. Right at the middle (a drag that starts on the
+        round arrow) no way is told yet: it starts turning when the mouse is a little away. Shift: in steps; else it
+        stops at straight when it is close to that."""
+        state, way = self.drag[4], point - self._pivot
+        if math.hypot(way.x(), way.y()) < GRIP + 4:
+            return
+        now = math.degrees(math.atan2(way.y(), way.x()))
+        if self._turn_start is None:
+            self._turn_start = now
+            return
+        facing = self.selected.facing(state)
+        to = facing + now - self._turn_start
+        step = TURN_STEP if shift else 90
+        near = round(to / step) * step
+        if shift or abs(to - near) <= TURN_SNAP:
+            to = near
+        if not self._drag_saved:
+            if abs(to - facing) < 0.01:
+                return
+            self.page.remember()
+            self._drag_saved = True
+        self.selected.turn_from(state, to - facing)
         self.fast = True
         self.rebuild()
 
@@ -3163,6 +3384,7 @@ class DrawWindow(QWidget):
                 "widths": [item.width for item in self.page.items if isinstance(item, Stroke)],
                 "lines": [[item.kind, rect(item.rect)] for item in self.page.items if isinstance(item, Stroke)],
                 "pictures": [rect(item.rect) for item in self.page.items if isinstance(item, Picture)],
+                "angles": [round(item.angle, 1) for item in self.page.items],
                 "selected": rect(self.selected.rect) if self.selected is not None else None,
                 "undo": len(self.page.undo), "saved": [str(path) for path in self.saved],
                 "save_tip": self.bar.save.toolTip(),

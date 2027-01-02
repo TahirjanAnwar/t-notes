@@ -129,7 +129,7 @@
   "draw_shade": "Muiswiel: lichter of donkerder",
   "draw_hue": "Muiswiel: andere kleur",
   "draw_eraser": "Gum (of sleep met de rechtermuisknop)",
-  "draw_move": "Lijnen, vormen, teksten en afbeeldingen verplaatsen (sleep een hoek om het formaat te wijzigen)",
+  "draw_move": "Lijnen, vormen, teksten en afbeeldingen verplaatsen (sleep een hoek om het formaat te wijzigen; net buiten een hoek, of aan de ronde pijl in het midden, om te draaien)",
   "draw_crop": "Gebied: alleen één deel kopiëren of opslaan",
   "draw_crop_off": "Nog eens drukken: uit",
   "draw_red": "Rood",

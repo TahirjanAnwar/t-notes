@@ -68,6 +68,9 @@ The screen holds still and you draw on it. **Esc** ends it.
 - **Move**: click the tapping finger (or press M) and drag anything you drew, wrote or pasted: a line at the line itself,
   an empty box or circle also from inside. Drag a corner to make it bigger or smaller (an arrow: one of its ends), and
   press Delete to remove it.
+- **Turn**: with the move tool, hold the mouse a little outside a corner of what you chose (an arrow: past one of its
+  ends): it becomes a round arrow, and dragging turns the line, shape, text or picture. The round arrow in its middle
+  turns it too. Shift turns in steps of 15°. A turned text is straight while you type in it.
 - **Round corners**: hold the box button down (or right-click it), and click the box with round corners below it. The
   button then draws those; hold it again for the square one.
 - **Colours**: red, yellow, green, blue, white and black. Turn the mouse wheel over a colour to make it lighter or
@@ -84,7 +87,7 @@ The screen holds still and you draw on it. **Esc** ends it.
 - **Boards**: W shows an empty white board, K a black one; the same key goes back to the screen.
   Each one keeps its own drawing until draw mode ends.
 - **Pictures**: Ctrl+V pastes a screenshot (Win+Shift+S) or a copied picture. You can also drag picture files in.
-  Drag a picture to move it, or a corner to make it bigger or smaller.
+  Drag a picture to move it, or a corner to make it bigger or smaller; drag just outside a corner to turn it.
 - **Copy and save**: Ctrl+C copies the screen (or board) with your drawing as one picture, to paste in a chat or
   a document.
   Ctrl+S saves it in `Pictures\ET-Notes`, as the picture type says (right-click the save button to change it).

@@ -1,6 +1,6 @@
 """Checks draw mode (draw.py) without touching the real screen: a hidden draw window on a made-up screen, worked
 with made-up mouse and key events. It checks the tools, undo and redo, the eraser, the boards, the laser, pasting,
-moving, resizing and deleting (lines, shapes, texts and pictures), copy, save (PNG, JPG or the smaller one: the save
+moving, resizing, turning and deleting (lines, shapes, texts and pictures), copy, save (PNG, JPG or the smaller one: the save
 button's right-click menu), the area (copy or save one part; its button turns it off again), the mouse button (it clears everything; the
 bar stays over the screen; drawing again pictures the screen anew), the house button (the drawing stays), the box
 button that is held for round corners, the colours' and the laser's wheel, the language sign at a text, recording a
@@ -415,7 +415,7 @@ def check_drawing(app: QApplication) -> None:
     check("Ctrl+V pastes the copied picture in the middle, chosen, with the move tool",
           state["pictures"] == [[600.0, 300.0, 400.0, 300.0]] and state["selected"] == state["pictures"][0]
           and w.tool == "move", f"{state['pictures']} {state['selected']} {w.tool}")
-    drag(w, line((800, 450), (900, 500)))
+    drag(w, line((700, 400), (800, 450)))          # (not at its very middle: the round arrow there turns it)
     check("dragging moves it", w.state()["pictures"] == [[700.0, 350.0, 400.0, 300.0]], str(w.state()["pictures"]))
     drag(w, line((1100, 650), (1300, 700)))
     x, y, width, height = w.state()["pictures"][0]
@@ -1531,6 +1531,160 @@ def check_moving(app: QApplication) -> None:
           f"{w.mouse_mode} {w.tool} {rect('thick')}")
     key(w, Qt.Key.Key_Escape)
     check("Esc lets go of the line first", w.selected is None and w.isVisible())
+    w.finish()
+
+    # turning: a little outside a corner, or the round arrow in the middle (lines, shapes, pictures and texts)
+    w = open_window(host, app)
+    clean = w.picture()
+
+    def around(centre: QPointF, start: QPointF, degrees: float, steps: int = 12) -> list[tuple[float, float]]:
+        """The way of the mouse from start around centre, so many degrees clockwise."""
+        spots = [draw.turned(start, centre, degrees * step / steps) for step in range(steps + 1)]
+        return [(spot.x(), spot.y()) for spot in spots]
+
+    def beside(item, number: int, far: float = 14.0) -> QPointF:
+        """A point a little outside one of its corners (or past an arrow's end), where it is on the page."""
+        spot, middle = item.on_page(item.handles()[number]), item.pivot()
+        way = spot - middle
+        return spot + way * (far / (abs(way.x()) + abs(way.y())) * 1.4)
+
+    def close(a: QPointF, b: QPointF, by: float = 0.6) -> bool:
+        return abs(a.x() - b.x()) <= by and abs(a.y() - b.y()) <= by
+
+    key(w, Qt.Key.Key_R, "r")
+    w.sizes["line"] = 4.0
+    drag(w, line((400, 300), (700, 460)))
+    box = w.page.items[-1]
+    key(w, Qt.Key.Key_M, "m")
+    drag(w, [(550, 300)])
+    frame, middle, steps = QRectF(box.rect), box.rect.center(), len(w.page.undo)
+    start = beside(box, 1)
+    found, pointer = hover(start.x(), start.y())
+    corner_pointer = hover(box.handles()[1].x(), box.handles()[1].y())[1]
+    check("a little outside a corner of the chosen shape the mouse becomes a round arrow; on the corner it still resizes",
+          w.selected is box and found is None and pointer == "BitmapCursor" and w.turn_at(start)
+          and corner_pointer == "SizeBDiagCursor" and not w.turn_at(QPointF(550, 380 - draw.GRIP - 4))
+          and not w.turn_at(start + QPointF(40, -40)), f"{pointer} {corner_pointer}")
+    drag(w, around(middle, start, 30))
+    picture = w.picture()
+    check("dragging there turns it around its middle", w.state()["angles"] == [30.0] and box.rect == frame
+          and close(box.on_page(frame.topLeft()), draw.turned(frame.topLeft(), middle, 30))
+          and reddish(picture.pixelColor(590, 311)) and picture.pixelColor(550, 300) == clean.pixelColor(550, 300)
+          and len(w.page.undo) == steps + 1, f"{w.state()['angles']} {picture.pixelColor(590, 311).name()}")
+    w.snapshot().save(str(OUT / "turned-box.png"))
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    back = w.state()["angles"]
+    key(w, Qt.Key.Key_Y, "", ctrl)
+    check("Ctrl+Z turns it back, Ctrl+Y turns it again", back == [0.0] and w.state()["angles"] == [30.0], str(back))
+    start = beside(box, 1)
+    drag(w, around(middle, start, 40), mods=shift)
+    stepped = w.state()["angles"]
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    drag(w, around(middle, start, -28.5))
+    check("Shift turns in steps of 15 degrees; without it, it stops at straight when it is close", stepped == [75.0]
+          and w.state()["angles"] == [0.0], f"{stepped} {w.state()['angles']}")
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    spot = draw.turned(QPointF(550, 300), middle, 30)          # the middle of its upper line, where that is now
+    check("a turned shape is taken, and rubbed out, where it is now", hover(spot.x(), spot.y())[0] is box
+          and box.touches(spot, 3) and not box.touches(QPointF(550, 300), 3) and not box.touches(QPointF(400, 300), 3))
+    across, pulled = box.on_page(box.handles()[0]), box.on_page(box.handles()[2])
+    found, pointer = hover(pulled.x(), pulled.y())
+    way = pulled - middle
+    drag(w, line((pulled.x(), pulled.y()), (pulled.x() + way.x() * 0.3, pulled.y() + way.y() * 0.3)))
+    check("a corner of a turned shape still makes it bigger, and the corner across stays where it is", found is None
+          and pointer.startswith("Size") and box.rect.width() > frame.width() + 20
+          and box.rect.height() > frame.height() + 10 and close(box.on_page(box.handles()[0]), across)
+          and w.state()["angles"] == [30.0], f"{pointer} {box.rect} {box.on_page(box.handles()[0])} {across}")
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    drag(w, line((spot.x(), spot.y()), (spot.x() + 50, spot.y() + 20)))
+    check("... and it moves as it is", box.rect == frame.translated(50, 20) and w.state()["angles"] == [30.0],
+          f"{box.rect} {w.state()['angles']}")
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    found, pointer = hover(middle.x(), middle.y())
+    drag(w, [(middle.x(), middle.y()), *around(middle, middle + QPointF(40, 0), 45)])
+    check("the round arrow in its middle turns it too", w.has_grip(box) and found is None and pointer == "BitmapCursor"
+          and w.state()["angles"] == [75.0], f"{pointer} {w.state()['angles']}")
+    w.snapshot().save(str(OUT / "turned-grip.png"))
+    key(w, Qt.Key.Key_Z, "", ctrl)
+    key(w, Qt.Key.Key_Z, "", ctrl)
+
+    key(w, Qt.Key.Key_R, "r")
+    drag(w, line((900, 600), (950, 650)))
+    small = w.page.items[-1]
+    key(w, Qt.Key.Key_M, "m")
+    drag(w, [(925, 600)])
+    place = QRectF(small.rect)
+    drag(w, line((925, 625), (965, 655)))
+    start = beside(small, 2)
+    drag(w, around(small.rect.center(), start, 90))
+    check("a small shape has no round arrow in its middle (there it moves), and turns outside a corner",
+          not w.has_grip(small) and small.rect == place.translated(40, 30) and small.angle == 90.0,
+          f"{small.rect} {small.angle}")
+
+    key(w, Qt.Key.Key_A, "a")
+    drag(w, line((900, 300), (1100, 300)))
+    arrow = w.page.items[-1]
+    key(w, Qt.Key.Key_M, "m")
+    drag(w, [(1000, 300)])
+    found, pointer = hover(1118, 300)
+    drag(w, around(QPointF(1000, 300), QPointF(1118, 300), 90))
+    check("an arrow turns past one of its ends: its ends go around its middle", pointer == "BitmapCursor"
+          and close(arrow.points[0], QPointF(1000, 200)) and close(arrow.points[-1], QPointF(1000, 400))
+          and arrow.angle == 0.0, f"{pointer} {arrow.points}")
+    drag(w, [(1000, 300), *around(QPointF(1000, 300), QPointF(1000, 340), -90)])
+    check("... and at the round arrow in its middle", w.has_grip(arrow) and close(arrow.points[0], QPointF(900, 300))
+          and close(arrow.points[-1], QPointF(1100, 300)), str(arrow.points))
+
+    key(w, Qt.Key.Key_P, "p")
+    drag(w, line((150, 700), (450, 780)))
+    pen = w.page.items[-1]
+    key(w, Qt.Key.Key_M, "m")
+    drag(w, [(300, 740)])
+    drag(w, around(pen.rect.center(), beside(pen, 0), 45))
+    check("a pen line turns too", w.selected is pen and round(pen.angle, 3) == 45.0, f"{pen.angle}")
+
+    image = QImage(200, 120, QImage.Format.Format_RGB32)
+    image.fill(QColor("#2d7d46"))
+    w.add_pictures([image])
+    photo = w.selected
+    drag(w, around(photo.rect.center(), beside(photo, 3), 90))
+    picture, green = w.picture(), QColor("#2d7d46")
+    check("a picture turns: on the page, and in what Copy and Save give", photo.angle == 90.0
+          and photo.rect == QRectF(700, 390, 200, 120) and picture.pixelColor(800, 365) == green
+          and picture.pixelColor(800, 535) == green and picture.pixelColor(715, 450) != green
+          and picture.pixelColor(885, 450) != green, f"{photo.angle} {photo.rect} {picture.pixelColor(800, 365).name()}")
+    drag(w, line((800, 380), (800, 300)))
+    check("... and it is taken where it shows now", photo.rect == QRectF(700, 310, 200, 120) and photo.angle == 90.0,
+          str(photo.rect))
+
+    key(w, Qt.Key.Key_T, "t")
+    drag(w, [(1100, 620)])
+    type_in(w, "Turn me")
+    key(w.editor, Qt.Key.Key_Escape)
+    text = w.page.items[-1]
+    key(w, Qt.Key.Key_M, "m")
+    drag(w, [(text.rect.center().x(), text.rect.center().y())])
+    drag(w, around(text.rect.center(), beside(text, 1), 90))
+    middle, size = text.rect.center(), text.rect.size()
+    upright = w.picture()
+    mouse(w, QEvent.Type.MouseButtonDblClick, (middle.x(), middle.y()), LEFT, LEFT)
+    mouse(w, QEvent.Type.MouseButtonRelease, (middle.x(), middle.y()), LEFT, NONE)
+    typing = w.writing is text
+    type_in(w, "!")
+    key(w.editor, Qt.Key.Key_Escape)
+    ink = [upright.pixelColor(round(middle.x()), round(middle.y() + dy)).name() != clean.pixelColor(
+        round(middle.x()), round(middle.y() + dy)).name() for dy in range(-40, 41)]
+    check("a text turns; a double click still changes it, and it stays turned", w.selected is None and typing
+          and text.angle == 90.0 and text.text.replace("!", "", 1) == "Turn me" and text in w.page.items and text.rect.height() == size.height()
+          and sum(ink) > 12 and text.touches(middle + QPointF(0, 35), 2) and not text.touches(middle + QPointF(35, 0), 2),
+          f"{text.angle} {text.text!r} {typing} {sum(ink)}")
+    w.snapshot().save(str(OUT / "turned.png"))
+    key(w, Qt.Key.Key_E, "e")
+    drag(w, line((middle.x() - 30, middle.y() + 35), (middle.x() + 30, middle.y() + 35)))
+    check("the eraser finds a turned text where it shows", text not in w.page.items)
+    w.go_home()
+    check("mouse mode shows things turned", w.ink.picture().pixelColor(800, 300) == green
+          and w.ink.picture().pixelColor(715, 370).alpha() == 0)
     w.finish()
 
 
